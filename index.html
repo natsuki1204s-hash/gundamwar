@@ -588,7 +588,10 @@ $('results').onclick = e => {
 // =====================================================================
 // 同名判定に使う名前（ユニットは「型番を含む名称」）。Gは同名制限の対象外なので null
 const sameKey = c => c.t === 'G' ? null : c.t === 'U' ? (c.m || '') + ' ' + c.n : c.n;
-const isSpecialG = c => c.t === 'G' && !c.basic;
+// 文面に「このカードは基本Gとして扱う。(注:デッキ構築時を含む)」とある特殊G（ネオ・ジオン、ディアナ・カウンター、アナウンサーなど12枚）はデッキ構築では基本G
+const BASIC_LIKE = new Set(CARDS.filter(c => c.t === 'G' && !c.basic && /このカードは基本Gとして扱う。?\(注:デッキ構築時を含む\)/.test((c.x || []).join(' '))).map(c => c.id));
+const isBasicG = c => c.t === 'G' && (c.basic || BASIC_LIKE.has(c.id));
+const isSpecialG = c => c.t === 'G' && !isBasicG(c);
 // カード自身の文面で決まる枚数（「デッキに4枚以上入れられる」＝無制限、「1枚制限/デッキ」＝1 など）。なければ undefined
 const OWN_LIMIT = new Map();
 CARDS.forEach(c => {
@@ -642,7 +645,7 @@ function renderDeck() {
   // 集計
   const byType = {}, byColor = {};
   ents.forEach(([c, k]) => { byType[c.t] = (byType[c.t] || 0) + k; byColor[c.c] = (byColor[c.c] || 0) + k; });
-  const sg = countWhere(d, isSpecialG), bg = countWhere(d, c => c.basic);
+  const sg = countWhere(d, isSpecialG), bg = countWhere(d, isBasicG);
   const over = new Set(); // 同名上限オーバー（ルール変更や読み込みで起きうる）
   const byKey = {}; ents.forEach(([c, k]) => {
     const key = limKey(c), lim = limitOf(c); if (!key || lim === Infinity) return;
@@ -828,6 +831,7 @@ function openSheet(id) {
       <div class="sub">${esc(c.m || '')}</div>
       <h2>${esc(c.n)}</h2>
       <div class="sub">${esc(TYPE_NAME[c.t] || c.t)}　<span class="dot" style="background:var(--c-${c.c})"></span>${esc(c.c)}　${c.k && c.k[0] != null ? '指定' + (c.d ? `${c.c}${c.k[0]}・${c.d[0]}${c.d[1]}` : c.k[0]) + '・合計' + c.k[1] + '・コスト' + c.k[2] : ''}　${esc(c.r)}</div>
+      ${BASIC_LIKE.has(c.id) ? `<div class="sub" style="color:var(--ok)">デッキ構築では基本Gとして数える（何枚でも・特殊Gの6枚に入れない。カードの文面より）</div>` : ''}
       ${OWN_LIMIT.has(c.id) ? `<div class="sub" style="color:var(--ok)">デッキに${OWN_LIMIT.get(c.id) === Infinity ? '何枚でも入れられる' : OWN_LIMIT.get(c.id) + '枚まで'}（カードの文面より）</div>` : ''}
       ${c.tr ? `<div class="sub">特徴：${esc(c.tr.join(' '))}</div>` : ''}
       <div class="txt">${(c.x || []).map(t => `<p>${fmtText(t)}</p>`).join('') || '<p class="note">（テキストなし）</p>'}${alt}</div>
