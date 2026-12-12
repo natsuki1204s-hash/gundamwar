@@ -640,13 +640,17 @@ function apply(a, who) {
     }
     case 'pshuffle': { const z = PILES.includes(a.zone) ? a.zone : 'discard'; shuffle(seatObj.z[z]); if (z === 'discard') seatObj.pk = null; log(`${nm}が${ZONES[z]}を切りました`); return; }
     case 'rerollAll': eachCard(seatObj, c => c.r = false); log(`${nm}が自分のカードを全てリロール`); return;
-    case 'newGame':
-      if (who.seat !== 0) return '新しいゲームは部屋を作った人だけが始められます';
-      S.game++; S.turn = 0; S.active = null; S.phase = null; S.first = null; S.reveal = null; S.pick = null;
-      S.seats.forEach(s => { s.z = emptyZones(); s.ready = false; s.dn = 0; s.hn = 0; s.deckName = ''; s.sl = null; s.su = null; s.mull = 0; s.pk = null; s.sh = null; });
-      S.endAsk = null; S.sent = null; S.pick = null;
-      log('── 新しいゲーム。デッキを選んで準備してください ──', 'turn');
+    case 'newGame': {   // 盤面リセット（再戦）：場・手札・本国を全部空にして準備からやり直す。same＝同じデッキで（各自のブラウザが自動で準備し直す）
+      if (!S.seats[who.seat].name) return;
+      S.game++; S.turn = 0; S.active = null; S.phase = null; S.first = null; S.reveal = null; S.pick = null; S.castN = 0;
+      S.seats.forEach(s => { s.z = emptyZones(); s.ready = false; s.dn = 0; s.hn = 0; s.deckName = ''; s.sl = null; s.dt = null; s.su = null; s.mull = 0; s.pk = null; s.sh = null; });
+      S.endAsk = null; S.sent = null;
+      S.again = a.same ? S.game : null;
+      if (B.priv) { B.priv = null; savePriv(); }   // 管理役自身の本国・手札も消す（管理役には盤面の配信が来ないため、ここで）
+      if (who.seat !== mySeat()) toast(`${nm}が盤面をリセットしました`);
+      log(`── ${nm}が盤面をリセットしました。${a.same ? '同じデッキで再戦します（自動で準備し直します）' : 'デッキを選んで準備してください'} ──`, 'turn');
       return;
+    }
   }
 }
 // ターン終了：一時修正を消す（「ターン終了で消さない」にした物とコインは残す）
@@ -683,7 +687,7 @@ function broadcast() {
   B.S.spect = B.conns.filter(x => x.role === 'spect').map(x => x.name);
   B.conns.forEach(x => { try { x.conn.send({ k: 'state', s: viewFor(x.seat) }); } catch (e) {} });
   try { localStorage.setItem('gw.hostroom', JSON.stringify({ code: B.code, S: B.S, rec: B.rec.slice(-2000), t: Date.now() })); } catch (e) {}
-  render();
+  render(); autoAgain();
 }
 
 // 自分の操作を出す（管理役なら自分で当てる）
@@ -814,13 +818,37 @@ function castFromHand(u) {
   savePriv(); render();
   act({ t: 'cast', cards: [c], pay, short: !!(pw && canPay(x, pw, B.priv.deck.length + res) === false) });
 }
-function startWithDeck(d) {
+const lastDeckKey = () => `gw.lastdeck.${B.code}.${B.seat}`;
+// 盤面リセット後：「同じデッキで再戦」なら前のデッキで自動で準備し直す（デッキが見つからなければ選んでもらう）
+let againDone = null;
+function autoAgain() {
+  const S = B.S;
+  if (!S || !isPlayer() || B.priv || !S.again || S.again !== S.game || againDone === S.game) return;
+  const me = S.seats[mySeat()]; if (!me || me.ready) return;
+  againDone = S.game;
+  let id = null; try { id = localStorage.getItem(lastDeckKey()); } catch (e) {}
+  const d = id && decks.find(x => x.id === id);
+  if (d) setTimeout(() => { if (!B.priv && B.S && B.S.game === againDone) startWithDeck(d, true); }, 0);
+  else toast('前のデッキが見つかりませんでした。デッキを選んで準備してください');
+}
+function askReset() {
+  resetDlg.innerHTML = `<h3>盤面をリセットしますか？</h3>
+    <p class="note">場・G・手札・本国・捨て山・ジャンクヤードを全部空にして、準備からやり直します（相手と観戦の人の盤面も消えます）。元には戻せません。</p>
+    <div class="row"><button id="rSame" class="primary">同じデッキで再戦</button><button id="rPick">デッキを選び直す</button><button id="rNo" class="ghost" style="margin-left:auto">やめる</button></div>`;
+  resetDlg.showModal();
+  const go = same => { resetDlg.close(); B.priv = null; savePriv(); act({ t: 'newGame', same }); };
+  resetDlg.querySelector('#rSame').onclick = () => go(true);
+  resetDlg.querySelector('#rPick').onclick = () => go(false);
+  resetDlg.querySelector('#rNo').onclick = () => resetDlg.close();
+}
+function startWithDeck(d, again) {
   const list = [];
   Object.entries(d.cards).forEach(([id, n]) => { if (BY_ID.has(id)) for (let i = 0; i < n; i++) list.push({ u: `${B.seat}${rid()}${list.length}`, id }); });
   if (!list.length) { toast('このデッキは空です'); return; }
   B.priv = { game: B.S.game, deck: shuffle(list), hand: [], look: [] };
+  try { localStorage.setItem(lastDeckKey(), d.id); } catch (e) {}
   savePriv(); act({ t: 'ready', deckName: d.name, dt: list.length, sl: d.sl || null });
-  toast('本国を切りました。「ゲームスタート」で最初の手札を引きます');
+  toast(again ? `盤面リセット：「${d.name}」で準備し直しました。「ゲームスタート」で手札を引きます` : '本国を切りました。「ゲームスタート」で最初の手札を引きます');
 }
 
 // ---------------------------------------------------------------------
@@ -898,9 +926,11 @@ async function joinRoom(role) {
       if (role === 'player' && d.role === 'spect') toast('対戦の席が埋まっていたので観戦で入りました');
       B.priv = d.seat != null ? loadPriv() : null;
     } else if (d.k === 'state') {
+      const g0 = B.S && B.S.game;
       B.S = d.s;
       if (B.priv && B.priv.game !== B.S.game) { B.priv = null; savePriv(); }
-      render();
+      if (g0 && g0 !== B.S.game) { const L = B.S.log[B.S.log.length - 1]; toast(L && /リセット/.test(L.m) ? L.m.replace(/─/g, '').trim() : '盤面がリセットされました'); }
+      render(); autoAgain();
     } else if (d.k === 'gain') gain(d.card, d.to);
     else if (d.k === 'fx') handleFx(d.m);
     else if (d.k === 'err') toast(d.msg);
@@ -1361,7 +1391,8 @@ function render() {
       <div>部屋コード <span class="roomcode" id="bCodeCopy" title="クリックでコピー">${esc(B.code)}</span></div>
       <div>${esc(B.name)}：${roleTxt}　観戦 ${S.spect.length}人${S.spect.length ? `（${esc(S.spect.join('、'))}）` : ''}</div>
       <div class="hostbtn"><button id="bReload" class="ghost mini" title="卓を読み込み直します（画面がおかしい時・新しい版にする時）。同じ部屋・同じ席にそのまま入り直します">再読み込み</button><button id="bSe" class="ghost mini" title="ドローの効果音">音 ${seOn() ? 'ON' : 'OFF'}</button></div>
-      ${B.role === 'host' ? `<div class="hostbtn"><button id="bRec" class="ghost mini" title="操作の記録をファイルに保存（将来の再生用）">記録を保存</button><button id="bNew" class="ghost mini">新しいゲーム</button></div>` : ''}
+      ${B.role === 'host' ? `<div class="hostbtn"><button id="bRec" class="ghost mini" title="操作の記録をファイルに保存（将来の再生用）">記録を保存</button></div>` : ''}
+      ${isPlayer() ? `<div class="hostbtn"><button id="bNew" class="ghost mini" title="対戦が終わったら：盤面を全部空にして再戦します（確認が出ます）">盤面リセット（再戦）</button></div>` : ''}
     </div>
     <div class="bprev" id="bPrev"><div class="note" style="align-self:center">カードに乗せると大きく出ます</div></div>
     <div class="blog" id="bLog">${S.log.map(l => `<div class="${l.c}">${esc(l.m)}</div>`).join('')}</div>
@@ -1433,11 +1464,7 @@ function wire() {
   on('bSearch', () => { act({ t: 'note', msg: '本国を全部見ました' }); openDeckView(0); });
   on('bShuffle', () => { shuffle(B.priv.deck); savePriv(); act({ t: 'note', msg: '本国を切りました' }); });
   on('bReroll', () => act({ t: 'rerollAll' }));
-  on('bNew', () => {
-    const b = $('bNew');
-    if (!b.dataset.arm) { b.dataset.arm = 1; b.textContent = 'もう一度押すと盤面を消します'; setTimeout(() => { if (b.isConnected) { delete b.dataset.arm; b.textContent = '新しいゲーム'; } }, 3000); return; }
-    B.priv = null; savePriv(); act({ t: 'newGame' });
-  });
+  on('bNew', askReset);
   on('bRejoin', () => { const code = B.code, role = B.role === 'spect' ? 'spect' : 'player'; B.S = null; B.hostConn = null; render(); $('bCode').value = code; joinRoom(role); });
   on('bRec', () => {
     const blob = new Blob([JSON.stringify({ code: B.code, seats: B.S.seats.map(s => s.name), rec: B.rec }, null, 1)], { type: 'application/json' });
@@ -1931,6 +1958,7 @@ function nextPhase() {
 }
 
 // サーチ：本国の上から抜き出して見ているカード（B.priv.look。左が上から1枚目）
+const resetDlg = document.createElement('dialog'); resetDlg.id = 'resetDlg'; resetDlg.className = 'pdlg'; document.body.appendChild(resetDlg);
 const lookDlg = document.createElement('dialog'); lookDlg.id = 'lookDlg'; lookDlg.className = 'pdlg'; document.body.appendChild(lookDlg);
 function openLook() {
   const L = B.priv?.look || [];
