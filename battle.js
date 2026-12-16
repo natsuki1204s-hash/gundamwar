@@ -26,6 +26,10 @@ const MOVE_TO = ['deploy', 'space', 'earth', 'ring', 'G', 'hangar', 'junk', 'dis
 // 前の版で作った盤面（リング・コマンド・ハンガーがない）を開き直した時のために、足りない置き場を足す
 const fillZones = S => S && S.seats.forEach(s => { for (const k in ZONES) if (!s.z[k]) s.z[k] = []; });
 // ヴァリアブル：手札・ハンガーから、自軍配備フェイズに配備エリアへリロール状態・逆向きで出し、そのカードの色の特殊Gとして扱う（Gのプレイ扱い）。c.vb
+// ヴァリアブルで出した時の国力：逆側の文面（vx）から読んだ vgp。逆側に国力の文面がない物（慈愛の眼差し）は null、
+// 効果で決まる物（乱世に生きる漢たち・裁きを下すもの）は '?'。逆側の文面が無いデータは昔どおりカードの色で1
+const vbGp = x => !x ? '?' : x.vgp ? x.vgp : x.vx ? ((x.vx || []).join('').includes('国力') ? '?' : null) : [x.c, 1, ''];
+const vbCol = x => { const g = vbGp(x); return Array.isArray(g) ? g[0] : g === '?' ? '？' : 'なし'; };
 const variN = x => { const m = x && (x.x || []).join(' ').match(/ヴァリアブル\s*[（(](\d+|X)[)）]/); return m ? m[1] : null; };
 const emptyZones = () => Object.fromEntries(Object.keys(ZONES).map(k => [k, []]));
 const emptySeat = () => ({ name: '', online: false, ready: false, deckName: '', dn: 0, hn: 0, z: emptyZones() });
@@ -297,7 +301,7 @@ function apply(a, who) {
     case 'enter': {   // 手札・本国から場へ
       const tz = S.seats[a.seat ?? who.seat]?.z[a.zone]; if (!tz) return;
       const cards = a.cards.map(c => ({ u: c.u, id: c.id, o: who.seat, r: false, f: !!a.f && !PILES.includes(a.zone), s: [], ...(a.vb && a.zone === 'deploy' ? { vb: true } : {}) }));
-      if (a.vb && a.zone === 'deploy') { log(`${nm}が${a.src === 'hand' ? '手札' : '本国'}の『${cname(cards[0])}』をヴァリアブルで配備エリアへ（逆向き・${(BY_ID.get(cards[0].id) || {}).c || ''}の特殊G、Gのプレイとして）`); tz.push(...cards); return; }
+      if (a.vb && a.zone === 'deploy') { log(`${nm}が${a.src === 'hand' ? '手札' : '本国'}の『${cname(cards[0])}』をヴァリアブルで配備エリアへ（逆向き・特殊G：国力${vbCol(BY_ID.get(cards[0].id))}、Gのプレイとして）`); tz.push(...cards); return; }
       let onto = null;
       if (a.onto) { const t = findCard(S, a.onto); if (t && !t.c.coin) { onto = t.c; putOnto(t, cards); } else tz.push(...cards); }
       else tz.push(...cards);
@@ -499,7 +503,7 @@ function apply(a, who) {
       f.arr.splice(f.i, 1);
       Object.assign(f.c, { vb: true, r: false, v: false });
       S.seats[f.c.o].z.deploy.push(f.c);
-      log(`${nm}が${ZONES[f.zone]}の『${x.n}』をヴァリアブルで配備エリアへ（逆向き・${x.c}の特殊G、Gのプレイとして）`);
+      log(`${nm}が${ZONES[f.zone]}の『${x.n}』をヴァリアブルで配備エリアへ（逆向き・特殊G：国力${vbCol(x)}、Gのプレイとして）`);
       return;
     }
     case 'flip': { const f = findCard(S, a.u); if (!f) return; f.c.f = !f.c.f; log(`${nm}が『${cname(f.c)}』を${f.c.f ? '裏' : '表'}向きに`); return; }
@@ -1100,7 +1104,7 @@ function slot(c, src, lead = false) {
   const v = c.v && !c.f && known && known.alt;
   const tmb = c.tm ? `<div class="tmb" title="${esc(tmTitle(c.tm))}">${esc(tmLabel(c.tm))}</div>` : '';
   const vb = c.vb && !c.f && known;
-  return `<div class="slot${c.r ? ' r' : ''}${v ? ' v' : ''}${vb ? ' vb' : ''}${lead ? ' lead1' : ''}${c.tk ? ' tok' : ''}${now ? ' hst' : ''}" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(c.u)}" ${known ? `data-cid="${esc(c.id)}"` : ''}>${lead ? '<span class="leadtag">先頭</span>' : ''}${c.tk ? '<span class="tktag" title="トークン（場を離れると消えます）">トークン</span>' : ''}${vb ? `<span class="vbtag" style="--cc:var(--c-${known.c})" title="ヴァリアブル：${known.c}の特殊G（国力${known.c}1）として扱います">G ${known.c}</span>` : ''}${(c.f && known) ? backFace(c.o, '裏') : miniFace(c, c.o)}${coinBadges(c)}${tmb}${ust}${subs ? `<div class="subs">${subs}</div>` : ''}</div>`;
+  return `<div class="slot${c.r ? ' r' : ''}${v ? ' v' : ''}${vb ? ' vb' : ''}${lead ? ' lead1' : ''}${c.tk ? ' tok' : ''}${now ? ' hst' : ''}" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(c.u)}" ${known ? `data-cid="${esc(c.id)}"` : ''}>${lead ? '<span class="leadtag">先頭</span>' : ''}${c.tk ? '<span class="tktag" title="トークン（場を離れると消えます）">トークン</span>' : ''}${vb ? (col => `<span class="vbtag" style="--cc:var(--c-${/^[白青緑黒赤茶紫]$/.test(col) ? col : '無'})" title="ヴァリアブル：特殊Gとして扱います。逆側の文面：${esc((known.vx || [`${known.c}国力1を発生する`]).join(' '))}">G ${col}</span>`)(vbCol(known)) : ''}${(c.f && known) ? backFace(c.o, '裏') : miniFace(c, c.o)}${coinBadges(c)}${tmb}${ust}${subs ? `<div class="subs">${subs}</div>` : ''}</div>`;
 }
 function zoneHtml(seat, z, cls = '') {
   const arr = VS.seats[seat].z[z];
@@ -1198,8 +1202,9 @@ function gPower(seat) {
   const z = VS.seats[seat].z;
   for (const c of [...z.G, ...(z.deploy || []).filter(c => c.vb)]) {   // ヴァリアブルで出したカードも、その色の特殊Gとして数える
     if (c.coin) continue;
-    const x = !c.f && c.id && BY_ID.get(c.id), gp = x && (c.vb ? [x.c, 1, ''] : x.gp);
-    if (!gp) { unk++; continue; }
+    const x = !c.f && c.id && BY_ID.get(c.id), gp = x && (c.vb ? vbGp(x) : x.gp);
+    if (c.vb && x && gp === null) continue;   // 逆側に国力の文面がない（国力は出さない）
+    if (!gp || gp === '?') { unk++; continue; }
     const [col, , cond] = gp, k = gpAmount(c, gp);
     if (k !== gp[1]) fx[col] = (fx[col] || 0) + k - gp[1];   // 効果で増えた分（見出しに出す）
     cnt[col] = (cnt[col] || 0) + 1;
@@ -1551,7 +1556,7 @@ function prevHtml(cid, u) {
   }
   const c = BY_ID.get(cid); if (!c) return null;
   const tm = f && f.c.tm, st = f && !f.c.f && groupStats(f.c);
-  return (tm || st ? `<div class="grp"><div class="gh">${tm ? `<b class="tmt">${esc(tmTitle(tm))}</b>　` : ''}${st ? `今の数字 <b>[${esc(st.join(']['))}]</b>` : ''}</div>` : '') + cardFace(c, { v: !!(f && f.c.v && !f.c.f) }) + (tm || st ? '</div>' : '');
+  return (tm || st ? `<div class="grp"><div class="gh">${tm ? `<b class="tmt">${esc(tmTitle(tm))}</b>　` : ''}${st ? `今の数字 <b>[${esc(st.join(']['))}]</b>` : ''}</div>` : '') + cardFace(c, { v: !!(f && f.c.v && !f.c.f), vb: !!(f && f.c.vb && !f.c.f) }) + (tm || st ? '</div>' : '');
 }
 function showPrev(cid, u) {
   const el = $('bPrev'); if (!el) return;
@@ -1645,7 +1650,7 @@ function pubMenu(u, x, y) {
   const vx = !c.f && variN(BY_ID.get(c.id));
   const items = [
     [c.r ? 'リロール（縦に）' : 'ロール（横に）', () => act({ t: 'roll', u })],
-    ...vx && !f.parent ? [[c.vb ? 'ヴァリアブルをやめる（普通の向き・G扱いをやめる）' : `ヴァリアブル(${vx})：配備エリアへ逆向きで出す（${BY_ID.get(c.id).c}の特殊G）`, () => act({ t: 'vari', u })]] : [],
+    ...vx && !f.parent ? [[c.vb ? 'ヴァリアブルをやめる（普通の向き・G扱いをやめる）' : `ヴァリアブル(${vx})：配備エリアへ逆向きで出す（特殊G・国力${vbCol(BY_ID.get(c.id))}）`, () => act({ t: 'vari', u })]] : [],
     ...((BY_ID.get(c.id) || {}).alt && !c.f ? [[c.v ? '元の形態に戻す' : `変形（${BY_ID.get(c.id).alt.name || '変形形態'}）`, () => act({ t: 'transform', u })]] : []),
     [c.f ? '表にする' : '裏にする', () => act({ t: 'flip', u })], '-',
     ...MOVE_TO.filter(z => !(z === f.zone && f.seat === owner && !f.parent)).map(z => [`${ZONES[z]}へ`, () => act({ t: 'move', u, seat: owner, zone: z })]),
@@ -1704,7 +1709,7 @@ function handMenu(u, x, y, title, first) {
   menu(x, y, title || cname(c), [
     ...first ? [...first, '-'] : [],
     ...isCmd ? [[castLabel(x0), () => castFromHand(u)], '-'] : [],
-    ...variN(BY_ID.get(c.id)) ? [[`ヴァリアブル(${variN(BY_ID.get(c.id))})：配備エリアへ逆向きで出す（${BY_ID.get(c.id).c}の特殊G・Gのプレイ）`, () => playFromHand(u, 'deploy', { vb: true })], '-'] : [],
+    ...variN(BY_ID.get(c.id)) ? [[`ヴァリアブル(${variN(BY_ID.get(c.id))})：配備エリアへ逆向きで出す（特殊G・国力${vbCol(BY_ID.get(c.id))}・Gのプレイ）`, () => playFromHand(u, 'deploy', { vb: true })], '-'] : [],
     ...['deploy', 'G', 'space', 'earth', 'hangar'].map(z => [`${ZONES[z]}へ出す`, () => playFromHand(u, z)]),
     ...x0 && x0.t === 'U' ? [['換装：場の自軍ユニットと入れ替える…', () => startSwap(u)]] : [],
     ['裏向きで配備エリアへ', () => playFromHand(u, 'deploy', { f: true })],

@@ -1,6 +1,6 @@
 """data/cards_full.json（gw_parse.py の出力）から、卓で読む cards.js を作る
 使い方: python3 tools/build_cards_js.py data/cards_full.json cards.js"""
-import json, re, sys
+import json, re, sys, unicodedata
 
 # G が出す国力（対戦卓の G 置き場の集計用）。文面の「(自動A):…紫国力1を発生する」を読む
 # gp = [色, 数, 条件]。条件 '' いつも / 'R' リロール状態の場合 / 'myTurn' 自軍ターンの間 / 'myDeploy' 自軍配備フェイズの間
@@ -17,8 +17,31 @@ def gen_power(text):
         cond = 'R' if 'リロール状態の場合' in x else 'myDeploy' if '配備フェイズ' in x else 'myTurn' if '自軍ターンの間' in x else ''
         return [m.group(1), int(m.group(2)), cond]
     return None
+# ヴァリアブルの逆側の文面（2026-12-16）。本物はカードの下に逆さに刷ってあり、ヴァリアブルで G として出すと
+# その文面だけが効く。Wiki のカードのページでは、表の文面の後の「Generation」の行の次（ユニットは戦闘力の行の次）に書いてある。
+# cards_full.json には入っていないので、生ページ（data/raw/wiki_pages.json）から拾う → vx。国力が読めれば vgp（gp と同じ形）
+def norm(s):
+    s = unicodedata.normalize('NFKC', s)
+    return re.sub(r'[ \t]+', ' ', s).strip()
+CARD_HEAD = re.compile(r'^(UNIT|CH[A-Z]{4,8}|CAHARACTER|CO[A-Z]{4,6}|OP[A-Z]{5,8}|GENERATION|ACE|G)\s*(\([A-Z・]+\))?$', re.I)
+def variable_back(raw, no, unit):
+    ls = [norm(l) for l in raw.split('\n')]
+    ls = [l for l in ls if l and l not in ('@@PRE@@', '@@/PRE@@', '[部分編集]')]
+    for i, l in enumerate(ls):
+        if not re.match(re.escape(no) + r'(\s|$)', l): continue
+        for j in range(i + 1, min(i + 30, len(ls))):
+            if re.match(r'^[A-Z]{1,3}-', ls[j]) and CARD_HEAD.match(ls[j - 1]): break   # 次のカード
+            hit = re.fullmatch(r'generation', ls[j], re.I) or (unit and re.search(r'\[[^\]]*\]\[[^\]]*\]\[[^\]]*\]$', ls[j]))
+            if not hit: continue
+            out = []
+            for k in range(j + 1, len(ls)):
+                if not re.match(r'^[（(]', ls[k]): break
+                out.append(ls[k].replace('：', ':'))
+            if out: return out
+    return None
 src, dst = sys.argv[1], sys.argv[2]
 d = json.load(open(src, encoding='utf-8'))
+RAW = {str(p['id']): p.get('raw', '') for p in json.load(open('data/raw/wiki_pages.json', encoding='utf-8'))}
 TY = {'UNIT': 'U', 'CHARACTER': 'CH', 'COMMAND': 'C', 'OPERATION': 'O', 'GENERATION': 'G', 'ACE': 'A'}
 groups, order = {}, []
 for p in d:  # 名前・コスト・テキスト・戦闘力が同じ収録違いは1枚にまとめる
@@ -53,6 +76,12 @@ for k in order:
     for src_k, dst_k in (('dual', 'd'), ('model', 'm'), ('stats', 'st'), ('tags', 'tg'), ('traits', 'tr'), ('alt', 'alt')):
         if p.get(src_k): c[dst_k] = p[src_k]
     if c['t'] == 'G' and gen_power(p['text']): c['gp'] = gen_power(p['text'])
+    if any(re.search(r'^(【[^】]*】\s*)?(\S+\s+)*ヴァリアブル\((\d+|X)\)', x) for x in p['text']):
+        pg = re.search(r'pages/(\d+)\.html', p.get('page') or '')
+        vx = pg and variable_back(RAW.get(pg.group(1), ''), p['no'], c['t'] == 'U')
+        if vx:
+            c['vx'] = vx
+            if gen_power(vx): c['vgp'] = gen_power(vx)
     out.append(c)
 open(dst, 'w', encoding='utf-8').write('window.GW_CARDS=' + json.dumps(out, ensure_ascii=False, separators=(',', ':')) + ';\n')
 print(len(d), '->', len(out))
