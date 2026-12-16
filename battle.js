@@ -318,6 +318,11 @@ function apply(a, who) {
       let onto = null;
       if (a.onto) { const t = findCard(S, a.onto); if (t && !t.c.coin) { onto = t.c; putOnto(t, cards); } else tz.push(...cards); }
       else tz.push(...cards);
+      if (a.of && a.src === 'deck' && cards.length === 1) {   // 1枚ずつN回の処理（deckOneByOne）の1回ぶん
+        const lb = { dmg: 'ダメージ', res: '資源', mill: '本国→捨て山', hq: 'ダメージ' }[a.why] || '';
+        log(a.why === 'hq' && a.zone === 'removed' ? `${nm}の本国の上1枚を除外（司令部の移送・ダメージ ${a.k}/${a.of}）：『${cname(cards[0])}』` : `${nm}の本国の上1枚を${ZONES[a.zone] || a.zone}へ（${lb} ${a.k}/${a.of}）`);
+        return;
+      }
       if (a.why === 'hq' && a.zone === 'removed') { log(`${nm}の本国が${cards.length}点のダメージ：『司令部の移送』により、本国の上${cards.length}枚を捨て山の代わりに除外へ（${cards.map(c => `『${cname(c)}』`).join('')}）`); return; }
       const from = a.src === 'deck' ? '本国の上から' : '手札から';
       const names = (cards.length > 3 && !['junk', 'removed'].includes(a.zone)) || SECRET.includes(a.zone) ? `${cards.length}枚` : cards.map(c => `『${c.f ? '裏向きのカード' : cname(c)}』`).join('');
@@ -636,6 +641,7 @@ function apply(a, who) {
       const to = a.to === 'bottom' ? 'bottom' : 'top';
       got.forEach(c => sendGain(c.o, { u: c.u, id: c.id }, to));
       const short = n < want ? `（捨て山が${n}枚しかなかったので${n}枚）` : '';
+      if (a.heal && a.of) { log(`${nm}が本国を回復（${a.k}/${a.of}：捨て山の上1枚を本国の上へ）`); return; }
       log(a.heal ? `${nm}が本国を${n}回復しました${short}` : `${nm}が捨て山の上から${n}枚を本国の${to === 'top' ? '上' : '下'}へ戻しました${short}`);
       return;
     }
@@ -1490,6 +1496,35 @@ function render() {
 // ---------------------------------------------------------------------
 //  操作（ボタン・クリックメニュー・ドラッグ）
 // ---------------------------------------------------------------------
+// 本国の上から1枚ずつ、N回に分けて動かす（ダメージ・資源・本国→捨て山）。まとめて動かさず1枚ごとに別の処理として送るので、
+// 1枚ずつ順番に捨て山へ積まれる（本国操作などが間に入るため。ナツキ 12/16）。dmg は司令部の移送が場にあれば捨て山の代わりに除外へ
+function deckOneByOne(n, kind) {
+  if (!B.priv) return;
+  if (!online()) return toast('つながっていません');
+  if (!B.priv.deck.length) return toast('本国がありません');
+  const hq = kind === 'dmg' && hqOn(mySeat()), of = Math.min(n, B.priv.deck.length);
+  const short = of < n ? `（本国が${of}枚しかないので${of}枚）` : '';
+  if (kind === 'dmg') act({ t: 'note', msg: `本国に${n}点のダメージ${hq ? '（司令部の移送で除外へ）' : ''}${short}` });
+  else if (kind === 'res') act({ t: 'note', msg: `資源${n}を払います${short}` });
+  else if (short) act({ t: 'note', msg: `本国の上から捨て山へ${short}` });
+  for (let k = 1; k <= of; k++) {
+    const g = B.priv.deck.splice(0, 1); savePriv();
+    if (!g.length) break;
+    act({ t: 'enter', cards: g, zone: hq ? 'removed' : 'discard', src: 'deck', why: hq ? 'hq' : kind, k, of });
+  }
+  render();
+}
+// 回復：捨て山の上1枚を本国の上へ、をN回（1回ずつ別の処理）
+function healOneByOne(n) {
+  if (!online()) return toast('つながっていません');
+  const have = VS.seats[mySeat()].z.discard.length;
+  if (!have) return toast('捨て山がありません');
+  const of = Math.min(n, have);
+  if (of < n) act({ t: 'note', msg: `${n}回復（捨て山が${of}枚しかないので${of}回）` });
+  for (let k = 1; k <= of; k++) act({ t: 'precover', n: 1, heal: true, k, of });
+}
+// メニューの上に出す大きい数字（1〜10）の段。rows：[見出し, n => 処理, 色の class]
+const numPad = rows => ({ pad: rows });
 function N() { return Math.max(1, Math.min(50, +($('bN')?.value) || 1)); }
 function wire() {
   const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
@@ -1518,17 +1553,8 @@ function wire() {
   });
   on('bFxOpen', () => openFx());
   on('bDraw', () => { const n = draw(N()); render(); act({ t: 'note', msg: `${n}枚引きました` }); });
-  on('bMill', () => {
-    if (!online()) return toast('つながっていません');
-    const got = B.priv.deck.splice(0, N()); savePriv();
-    if (got.length) act({ t: 'enter', cards: got, zone: 'discard', src: 'deck' });
-  });
-  on('bDmgX', () => {
-    if (!online()) return toast('つながっていません');
-    const got = B.priv.deck.splice(0, N()); savePriv();
-    if (!got.length) return toast('本国がありません');
-    act({ t: 'enter', cards: got, zone: 'removed', src: 'deck', why: 'hq' });
-  });
+  on('bMill', () => deckOneByOne(N(), 'mill'));
+  on('bDmgX', () => deckOneByOne(N(), 'dmg'));
   on('bBanish', () => {
     if (!online()) return toast('つながっていません');
     const got = B.priv.deck.splice(0, N()); savePriv();
@@ -1536,11 +1562,7 @@ function wire() {
     act({ t: 'enter', cards: got, zone: 'removed', src: 'deck' });
   });
   on('bRandH', e => randomHand(N(), e));
-  on('bHeal', () => {
-    if (!online()) return toast('つながっていません');
-    if (!VS.seats[mySeat()].z.discard.length) return toast('捨て山がありません');
-    act({ t: 'precover', n: N(), heal: true });
-  });
+  on('bHeal', () => healOneByOne(N()));
   on('bLook', () => {
     const got = B.priv.deck.splice(0, N()); if (!got.length) return toast('本国がありません');
     B.priv.look = (B.priv.look || []).concat(got); savePriv();
@@ -1633,11 +1655,16 @@ function menu(x, y, title, items, zoom) {
   if (zoom && zoom.cid && BY_ID.has(zoom.cid)) items = [['詳しく見る', () => zoomCard(zoom.cid, zoom.u)], ...items.length ? ['-'] : [], ...items,
     '-', ['画像を貼る（コピーした画像）', () => battlePasteImage(zoom.cid)], ['画像をファイルから選ぶ…', () => battlePickImage(zoom.cid)]];
   const host = document.querySelector('dialog[open]') || document.body; if (ctx.parentNode !== host) host.appendChild(ctx);
-  ctx.innerHTML = `<div class="hd">${esc(title)}</div>` + items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}">${esc(it[0])}</button>`).join('');
+  const pad = zoom && zoom.pad;
+  ctx.innerHTML = `<div class="hd">${esc(title)}</div>` + (pad ? `<div class="npad">${pad.map((r, ri) => `<div class="nrow ${r[2] || ''}"><span>${esc(r[0])}</span>${Array.from({ length: 10 }, (_, i) => `<button data-p="${ri},${i + 1}">${i + 1}</button>`).join('')}</div>`).join('')}</div>` : '') + items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}">${esc(it[0])}</button>`).join('');
   ctx.classList.add('on');
   const w = ctx.offsetWidth, h = ctx.offsetHeight;
   ctx.style.left = Math.min(x + 10, innerWidth - w - 8) + 'px'; ctx.style.top = Math.max(8, Math.min(y + 10, innerHeight - h - 8)) + 'px';  // 少しずらす（ダブルクリックの2回目がメニューに当たらないように）
-  ctx.onclick = e => { const b = e.target.closest('button[data-i]'); if (!b) return; ctx.classList.remove('on'); items[+b.dataset.i][1](); };
+  ctx.onclick = e => {
+    const p = e.target.closest('button[data-p]');
+    if (p && pad) { const [ri, n] = p.dataset.p.split(',').map(Number); ctx.classList.remove('on'); pad[ri][1](n); return; }
+    const b = e.target.closest('button[data-i]'); if (!b) return; ctx.classList.remove('on'); items[+b.dataset.i][1]();
+  };
 }
 document.addEventListener('mousedown', e => { if (!ctx.contains(e.target)) ctx.classList.remove('on'); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') ctx.classList.remove('on'); });
@@ -1999,7 +2026,7 @@ function discardPileMenu(x, y) {
     ['上の1枚を手札へ（ドロー）', () => act({ t: 'pdraw', n: 1 })],
     ...(n > 1 ? [[`上から${n}枚を手札へ`, () => act({ t: 'pdraw', n })]] : []),
     '-',
-    [`${n}回復（上から${n}枚を本国の上へ）`, () => act({ t: 'precover', n, heal: true })],
+    [`${n}回復（上から${n}枚を本国の上へ）`, () => healOneByOne(n)],
     [`上から${n}枚を本国の上へ戻す`, () => act({ t: 'precover', n, to: 'top' })],
     [`上から${n}枚を本国の下へ戻す`, () => act({ t: 'precover', n, to: 'bottom' })],
     [`上から${n}枚を捨て山の下へ送る（見ないで）`, () => act({ t: 'pmove', n, to: 'dbottom' })],
@@ -2012,7 +2039,7 @@ function discardPileMenu(x, y) {
     ['切る', () => act({ t: 'pshuffle', zone: 'discard' })],
     '-',
     ['見ないで一覧を開く', () => openPile(me, 'discard')]
-  ]);
+  ], numPad([['回復', healOneByOne, 'heal']]));
 }
 // 見ている捨て山のカードを押した時
 function discardCardMenu(u, x, y) {
@@ -2293,13 +2320,13 @@ root.addEventListener('click', e => {
       ['上の1枚を見る', () => { act({ t: 'note', msg: '本国の上1枚を見ました' }); openDeckView(1); }],
       ['全部見る', () => { act({ t: 'note', msg: '本国を全部見ました' }); openDeckView(0); }],
       ['切る', () => { shuffle(B.priv.deck); savePriv(); act({ t: 'note', msg: '本国を切りました' }); }],
-      ['上の1枚を捨て山へ', () => { const g = B.priv.deck.splice(0, 1); savePriv(); if (g.length) act({ t: 'enter', cards: g, zone: 'discard', src: 'deck' }); }],
-      ...N() > 1 ? [[`上から${N()}枚を捨て山へ`, () => { const g = B.priv.deck.splice(0, N()); savePriv(); if (g.length) act({ t: 'enter', cards: g, zone: 'discard', src: 'deck' }); }]] : [],
+      ['上の1枚を捨て山へ', () => deckOneByOne(1, 'mill')],
+      ...N() > 1 ? [[`上から${N()}枚を捨て山へ`, () => deckOneByOne(N(), 'mill')]] : [],
       ['上の1枚をジャンクヤードへ（廃棄）', () => { const g = B.priv.deck.splice(0, 1); savePriv(); if (g.length) act({ t: 'enter', cards: g, zone: 'junk', src: 'deck' }); }],
       ...N() > 1 ? [[`上から${N()}枚をジャンクヤードへ（廃棄）`, () => { const g = B.priv.deck.splice(0, N()); savePriv(); if (g.length) act({ t: 'enter', cards: g, zone: 'junk', src: 'deck' }); }]] : [],
       ['上の1枚を除外', () => { const g = B.priv.deck.splice(0, 1); savePriv(); if (g.length) act({ t: 'enter', cards: g, zone: 'removed', src: 'deck' }); }],
       ...N() > 1 ? [[`上から${N()}枚を除外`, () => { const g = B.priv.deck.splice(0, N()); savePriv(); if (g.length) act({ t: 'enter', cards: g, zone: 'removed', src: 'deck' }); }]] : []
-    ]);
+    ], numPad([[hqOn(mySeat()) ? 'ダメージ→除外' : 'ダメージ', n => deckOneByOne(n, 'dmg'), 'dmg'], ['資源', n => deckOneByOne(n, 'res'), 'res']]));
     return;
   }
   const tog = e.target.closest('[data-gtog]');
