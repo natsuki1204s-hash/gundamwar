@@ -257,6 +257,7 @@ function flatSets(S) {      // 前の不具合（セット中のカードにセ�
   })));
 }
 function endTurnNow(S) {
+  returnStep(S, 'ターンエンド');   // 手で戻し忘れた物も、ターンエンドで同じように配備エリアへロールで戻す
   clearTm(S);
   S.endAsk = null; S.sent = null;
   const nx = (S.active + 1) % S.seats.length;
@@ -266,7 +267,7 @@ function endTurnNow(S) {
 }
 // 帰還ステップ（12/16）：フェイズ送りで帰還ステップに入ったら、両者の戦闘エリア（宇宙・地球・リング）にある物を、その席の配備エリアへロール状態で移す（セットしている物ごと）
 const RETURN_PH = PHASES.indexOf('帰還ステップ');
-function returnStep(S) {
+function returnStep(S, why = '帰還') {
   const parts = [];
   S.seats.forEach((st, si) => {
     const got = [];
@@ -276,7 +277,7 @@ function returnStep(S) {
     const ns = got.filter(c => !c.coin).map(c => `『${c.f && !c.tk ? '裏向きのカード' : cname(c)}』`);
     parts.push(`${st.name || `席${si + 1}`}の${ns.length > 4 ? ns.length + '枚' : ns.join('')}`);
   });
-  if (parts.length) log(`帰還：${parts.join('、')}を配備エリアへロール状態で移しました`, 'phase');
+  if (parts.length) log(`${why}：${parts.join('、')}を配備エリアへロール状態で移しました`, 'phase');
 }
 function log(msg, cls = '') { const S = B.S; S.log.push({ m: msg, c: cls }); if (S.log.length > 300) S.log.splice(0, S.log.length - 300); }
 const zoneLabel = (seat, z) => (B.S.seats[seat].name || `席${seat + 1}`) + 'の' + ZONES[z];
