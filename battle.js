@@ -310,7 +310,8 @@ function apply(a, who) {
   switch (a.t) {
     case 'counts': return;
     case 'note': log(`${nm}が${a.msg}`); return;
-    case 'ready': seatObj.ready = true; seatObj.deckName = a.deckName || ''; seatObj.sl = typeof a.sl === 'string' && /^SLV\|[\w-]{1,60}$/.test(a.sl) ? a.sl : null; seatObj.dt = Math.max(0, a.dt | 0) || null; log(`${nm}が「${seatObj.deckName}」で準備しました`, 'sys'); return;
+    case 'ready': seatObj.ready = true; seatObj.deckName = '';   // デッキ名は送らない・見せない（名前で中身がわかるため。ナツキ 12/16）
+      seatObj.sl = typeof a.sl === 'string' && /^SLV\|[\w-]{1,60}$/.test(a.sl) ? a.sl : null; seatObj.dt = Math.max(0, a.dt | 0) || null; log(`${nm}が準備しました`, 'sys'); return;
     case 'enter': {   // 手札・本国から場へ
       const tz = S.seats[a.seat ?? who.seat]?.z[a.zone]; if (!tz) return;
       const cards = a.cards.map(c => ({ u: c.u, id: c.id, o: who.seat, r: false, f: !!a.f && !PILES.includes(a.zone), s: [], ...(a.vb && a.zone === 'deploy' ? { vb: true } : {}) }));
@@ -919,9 +920,9 @@ function startWithDeck(d, again) {
   const list = [];
   Object.entries(d.cards).forEach(([id, n]) => { if (BY_ID.has(id)) for (let i = 0; i < n; i++) list.push({ u: `${B.seat}${rid()}${list.length}`, id }); });
   if (!list.length) { toast('このデッキは空です'); return; }
-  B.priv = { game: B.S.game, deck: shuffle(list), hand: [], look: [] };
+  B.priv = { game: B.S.game, deck: shuffle(list), hand: [], look: [], dname: d.name };   // dname は自分の画面だけに出す
   try { localStorage.setItem(lastDeckKey(), d.id); } catch (e) {}
-  savePriv(); act({ t: 'ready', deckName: d.name, dt: list.length, sl: d.sl || null });
+  savePriv(); act({ t: 'ready', dt: list.length, sl: d.sl || null });
   toast(again ? `盤面リセット：「${d.name}」で準備し直しました。「ゲームスタート」で手札を引きます` : '本国を切りました。「ゲームスタート」で最初の手札を引きます');
 }
 
@@ -1306,7 +1307,7 @@ function seatStrip(seat, me) {
   const status = !s.name ? '<span class="off">（空席）</span>' : s.online ? '' : '<span class="off">（切断中）</span>';
   const act = VS.active === seat ? '<span class="act">● ターンプレイヤー</span>' : '';
   const hand = me ? '' : ` 手札 <b>${s.hn}</b>枚 ${s.hn ? '<span style="letter-spacing:-2px">' + '▮'.repeat(Math.min(s.hn, 20)) + '</span>' : ''}`;
-  return `<div class="bstrip"><b>${esc(s.name || `席${seat + 1}`)}</b>${status}${act}<span>${s.ready ? esc(s.deckName) : (s.name ? '準備中…' : '')}</span><span>${hand}</span></div>`;
+  return `<div class="bstrip"><b>${esc(s.name || `席${seat + 1}`)}</b>${status}${act}<span>${s.ready ? (seat === mySeat() && B.priv && B.priv.dname ? esc(B.priv.dname) : '準備OK') : (s.name ? '準備中…' : '')}</span><span>${hand}</span></div>`;
 }
 function phaseBar(S, me) {
   // 左端の縦長の欄：今どのフェイズか
