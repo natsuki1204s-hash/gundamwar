@@ -1117,7 +1117,12 @@ const AUTO_FX = {
   'C-73|ブリーフィング': { k: 'brief', d: '本国の上3枚を表にし、相手が選んだ2枚を手札へ（残りは本国の上）' },
   'C-7|密約': { k: 'draw2', d: 'プレイヤー1人がカード2枚を引く' },
   'C-8|サラサ再臨': { k: 'sarasa', d: '本国の上5枚から1枚を手札へ、残りは好きな順で本国の下へ' },
-  'C-2|宝物没収': { k: 'pdraw2', d: '捨て山の上のカード2枚を引く' }
+  'C-2|宝物没収': { k: 'pdraw2', d: '捨て山の上のカード2枚を引く' },
+  // 2026-12-16 追加の4枚
+  'C-9|中東国の支援': { k: 'draw', n: 2, d: 'カード2枚を引く' },
+  'C-33|急ごしらえ': { k: 'hasty', d: '解決時の手札が4枚以上なら1枚、3枚以下なら2枚引く' },
+  'C-47|ハッキング': { k: 'sarasa', n: 3, d: '本国の上3枚から1枚を手札へ、残りは好きな順で本国の下へ' },
+  'C-43|政治特権': { k: 'politic', d: 'カード2枚を引き、その後手札1枚を選んで廃棄（ジャンクヤードへ）' }
 };
 const DIANA_ID = 'O-62|ディアナ帰還';   // 場で使うオペレーション（《(0)毎》G1枚ロール→捨て山の上1枚を廃棄→本国1回復）。場のカードのメニューから
 const coinCount = c => Object.values(c.cn || {}).reduce((a, b) => a + b, 0);
@@ -2013,7 +2018,7 @@ function autoHost(fx, c, seat) {
     log(`『${src}』：捨て山の上から${n}枚を手札に加えました${n < 2 ? '（捨て山が1枚だけでした）' : ''}`);
     return;
   }
-  sendFx(seat, { t: fx.k === 'draw2' ? 'draw' : fx.k, n: 2, src });
+  sendFx(seat, { t: fx.k === 'draw2' ? 'draw' : fx.k, n: fx.n || 2, src });
 }
 // 効果を動かす人のブラウザで
 function handleFx(m) {
@@ -2021,8 +2026,18 @@ function handleFx(m) {
   const P = B.priv;
   if (P.fx && P.fx.cards && m.t !== 'briefDone' && m.t !== 'draw') { P.deck.unshift(...P.fx.cards); P.fx = null; }   // やりかけの物は本国の上へ戻してから
   if (m.t === 'draw') { const n = draw(m.n); render(); act({ t: 'note', msg: `『${m.src}』の効果でカードを${n}枚引きました` }); return; }
+  if (m.t === 'hasty') {   // 急ごしらえ：解決時の手札（このカードはもう手札にない）で引く枚数が決まる
+    const h = P.hand.length, n = draw(h >= 4 ? 1 : 2); render();
+    act({ t: 'note', msg: `『${m.src}』：手札が${h}枚${h >= 4 ? '（4枚以上）' : '（3枚以下）'}なのでカードを${n}枚引きました` }); return;
+  }
+  if (m.t === 'politic') {   // 政治特権：2枚引いてから、手札1枚を選んで廃棄
+    const n = draw(2);
+    act({ t: 'note', msg: `『${m.src}』の効果でカードを${n}枚引きました。手札1枚を選んで廃棄します` });
+    if (!P.hand.length) { render(); act({ t: 'note', msg: `『${m.src}』：手札がないので廃棄はありません` }); return; }
+    P.fx = { t: 'politic', src: m.src, sel: null }; savePriv(); render(); openFx(); return;
+  }
   if (m.t === 'sarasa') {
-    const cards = P.deck.splice(0, 5);
+    const cards = P.deck.splice(0, Math.max(1, Math.min(10, m.n | 0 || 5)));
     if (!cards.length) { savePriv(); act({ t: 'note', msg: `『${m.src}』：本国がないので何も起きませんでした` }); return; }
     P.fx = { t: 'sarasa', src: m.src, cards, sel: null }; savePriv();
     act({ t: 'note', msg: `『${m.src}』：本国の上から${cards.length}枚を見ています` });
@@ -2063,6 +2078,11 @@ function openFx() {
     body = `<p class="note">本国の上から${L.length}枚です（左が上から1枚目）。手札に入れる1枚を押して選び、残りは ◀ ▶ で並べてください。残りは左から順に本国の下へ入ります（右端が一番下）。中身はあなたにしか見えません。</p>
       <div class="plist">${L.map((c, i) => card(c, i, `<div class="lk"><button data-mv="${i}" data-d="-1" ${i ? '' : 'disabled'}>◀</button><span class="idx">${F.sel === c.u ? '手札へ' : i + 1}</span><button data-mv="${i}" data-d="1" ${i < L.length - 1 ? '' : 'disabled'}>▶</button></div>`)).join('')}</div>`;
     ok = `<button id="fxOk" class="primary" ${F.sel ? '' : 'disabled'}>選んだ1枚を手札へ・残り${L.length - 1}枚を本国の下へ</button>`;
+  } else if (F.t === 'politic') {
+    const H = B.priv.hand;
+    body = `<p class="note">あなたの手札です。廃棄する1枚を押して選んでください（ジャンクヤードへ行きます）。</p>
+      <div class="plist">${H.map((c, i) => card(c, i)).join('')}</div>`;
+    ok = `<button id="fxOk" class="primary" ${F.sel && H.some(c => c.u === F.sel) ? '' : 'disabled'}>選んだカードを廃棄する</button>`;
   } else {
     const T = destroyTargets(), me = mySeat();
     body = `<p class="note">Gとユニット以外の、場のカードです。破壊する1枚を押して選んでください（持ち主のジャンクヤードへ行きます）。</p>
@@ -2076,7 +2096,7 @@ function openFx() {
   fxDlg.querySelector('#fxClose').onclick = () => { fxDlg.close(); render(); };
   fxDlg.querySelector('#fxNo').onclick = () => {
     if (F.t === 'sarasa') { B.priv.deck.unshift(...F.cards); done(`『${F.src}』の効果をやめました（見ていた${F.cards.length}枚は本国の上へ元の順で）`); }
-    else done(`『${F.src}』の効果をやめました（対象なし）`);
+    else done(`『${F.src}』の効果をやめました${F.t === 'politic' ? '（手札の廃棄はしていません）' : '（対象なし）'}`);
   };
   fxDlg.querySelector('#fxOk').onclick = () => {
     if (F.t === 'sarasa') {
@@ -2084,6 +2104,12 @@ function openFx() {
       const rest = F.cards.filter(c => c !== pick);
       B.priv.hand.push(pick); B.priv.deck.push(...rest);
       done(`『${F.src}』：1枚を手札に加え、残り${rest.length}枚を好きな順で本国の下に置きました`);
+    } else if (F.t === 'politic') {
+      if (!online()) return toast('つながっていません');
+      const c = takeFromHand(F.sel); if (!c) { openFx(); return; }
+      B.priv.fx = null; savePriv(); fxDlg.close(); render();
+      act({ t: 'enter', cards: [c], zone: 'junk', src: 'hand' });
+      act({ t: 'note', msg: `『${F.src}』で手札1枚を廃棄しました` });
     } else {
       const t = destroyTargets().find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
       act({ t: 'note', msg: `『${F.src}』で『${cname(t.c)}』を破壊しました` });
