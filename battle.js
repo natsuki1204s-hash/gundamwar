@@ -30,6 +30,19 @@ const fillZones = S => S && S.seats.forEach(s => { for (const k in ZONES) if (!s
 // 効果で決まる物（乱世に生きる漢たち・裁きを下すもの）は '?'。逆側の文面が無いデータは昔どおりカードの色で1
 const vbGp = x => !x ? '?' : x.vgp ? x.vgp : x.vx ? ((x.vx || []).join('').includes('国力') ? '?' : null) : [x.c, 1, ''];
 const vbCol = x => { const g = vbGp(x); return Array.isArray(g) ? g[0] : g === '?' ? '？' : 'なし'; };
+// ヴァリアブル(X) の定義（ナツキ 12/16、Wiki）：(自動B)《[0・X]》自軍配備フェイズに手札か自軍ハンガーにある時、自軍配備エリアにリロール状態で出せる。
+// 以後は特殊Gで、第2テキスト（カード逆側の文面＝vx）以外は無効。Gのプレイとしても扱う。《[0・X]》＝指定国力0・国力Xあれば使える（払わない）
+// 出せない時はその理由、出せる時は null（src は 'hand' か 'hangar'）
+function vbBlock(x, src) {
+  const n = variN(x); if (!n) return 'ヴァリアブルを持っていません';
+  if (!['hand', 'hangar'].includes(src)) return '手札か自軍ハンガーから出せます';
+  if (!VS || VS.active !== mySeat() || VS.phase !== 2) return '自軍配備フェイズだけ';
+  const need = /^\d+$/.test(n) ? +n : null;
+  if (need != null) { const pw = myPow(), have = pw ? Object.values(pw.pow).reduce((a, b) => a + b, 0) : 0; if (have < need) return `国力${need}が要ります（今${have}）`; }
+  return null;
+}
+const vbLabel = (x, src) => { const why = vbBlock(x, src); return `ヴァリアブル(${variN(x)})：${why ? `出せません（${why}）` : `配備エリアへ逆向き・リロール状態で出す（特殊G・国力${vbCol(x)}・Gのプレイ）`}`; };
+function vbTry(x, src, go) { const why = vbBlock(x, src); if (why) { toast(`『${x.n}』のヴァリアブルは今は使えません：${why}`); return; } go(); }
 const variN = x => { const m = x && (x.x || []).join(' ').match(/ヴァリアブル\s*[（(](\d+|X)[)）]/); return m ? m[1] : null; };
 const emptyZones = () => Object.fromEntries(Object.keys(ZONES).map(k => [k, []]));
 const emptySeat = () => ({ name: '', online: false, ready: false, deckName: '', dn: 0, hn: 0, z: emptyZones() });
@@ -1650,7 +1663,8 @@ function pubMenu(u, x, y) {
   const vx = !c.f && variN(BY_ID.get(c.id));
   const items = [
     [c.r ? 'リロール（縦に）' : 'ロール（横に）', () => act({ t: 'roll', u })],
-    ...vx && !f.parent ? [[c.vb ? 'ヴァリアブルをやめる（普通の向き・G扱いをやめる）' : `ヴァリアブル(${vx})：配備エリアへ逆向きで出す（特殊G・国力${vbCol(BY_ID.get(c.id))}）`, () => act({ t: 'vari', u })]] : [],
+    ...vx && !f.parent && c.vb ? [['ヴァリアブルをやめる（普通の向き・G扱いをやめる。直す時用）', () => act({ t: 'vari', u })]] : [],
+    ...vx && !f.parent && !c.vb && f.zone === 'hangar' && mine ? [[vbLabel(BY_ID.get(c.id), 'hangar'), () => vbTry(BY_ID.get(c.id), 'hangar', () => act({ t: 'vari', u }))]] : [],
     ...((BY_ID.get(c.id) || {}).alt && !c.f ? [[c.v ? '元の形態に戻す' : `変形（${BY_ID.get(c.id).alt.name || '変形形態'}）`, () => act({ t: 'transform', u })]] : []),
     [c.f ? '表にする' : '裏にする', () => act({ t: 'flip', u })], '-',
     ...MOVE_TO.filter(z => !(z === f.zone && f.seat === owner && !f.parent)).map(z => [`${ZONES[z]}へ`, () => act({ t: 'move', u, seat: owner, zone: z })]),
@@ -1709,7 +1723,7 @@ function handMenu(u, x, y, title, first) {
   menu(x, y, title || cname(c), [
     ...first ? [...first, '-'] : [],
     ...isCmd ? [[castLabel(x0), () => castFromHand(u)], '-'] : [],
-    ...variN(BY_ID.get(c.id)) ? [[`ヴァリアブル(${variN(BY_ID.get(c.id))})：配備エリアへ逆向きで出す（特殊G・国力${vbCol(BY_ID.get(c.id))}・Gのプレイ）`, () => playFromHand(u, 'deploy', { vb: true })], '-'] : [],
+    ...variN(x0) ? [[vbLabel(x0, 'hand'), () => vbTry(x0, 'hand', () => playFromHand(u, 'deploy', { vb: true }))], '-'] : [],
     ...['deploy', 'G', 'space', 'earth', 'hangar'].map(z => [`${ZONES[z]}へ出す`, () => playFromHand(u, z)]),
     ...x0 && x0.t === 'U' ? [['換装：場の自軍ユニットと入れ替える…', () => startSwap(u)]] : [],
     ['裏向きで配備エリアへ', () => playFromHand(u, 'deploy', { f: true })],
@@ -2381,6 +2395,6 @@ renderLobby();
   } else { $('bCode').value = r.code; joinRoom(r.role === 'spect' ? 'spect' : 'player'); }
 })();
 window.GWB = B; // 調べ物用
-if (LOCAL) window.GWT = { playFrom, takeFromHand, draw, render, act, castFromHand, savePriv, playFromDeck, cname, vs: () => VS, priv: () => B.priv, turnBanner, resetTb: () => { turnSeen = "x"; } };   // 試験モードだけ：画面確認の道具から操作する用
+if (LOCAL) window.GWT = { playFrom, takeFromHand, draw, render, act, castFromHand, savePriv, playFromDeck, cname, vbBlock, vbLabel, mySeat, vs: () => VS, priv: () => B.priv, turnBanner, resetTb: () => { turnSeen = "x"; } };   // 試験モードだけ：画面確認の道具から操作する用
 window.addEventListener('gw-images', () => { if (B.S) render(); });   // みんなの画像が届いたら描き直す
 })();
