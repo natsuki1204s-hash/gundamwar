@@ -286,9 +286,21 @@ function apply(a, who) {
       let onto = null;
       if (a.onto) { const t = findCard(S, a.onto); if (t && !t.c.coin) { onto = t.c; putOnto(t, cards); } else tz.push(...cards); }
       else tz.push(...cards);
+      if (a.why === 'hq' && a.zone === 'removed') { log(`${nm}の本国が${cards.length}点のダメージ：『司令部の移送』により、本国の上${cards.length}枚を捨て山の代わりに除外へ（${cards.map(c => `『${cname(c)}』`).join('')}）`); return; }
       const from = a.src === 'deck' ? '本国の上から' : '手札から';
       const names = (cards.length > 3 && !['junk', 'removed'].includes(a.zone)) || SECRET.includes(a.zone) ? `${cards.length}枚` : cards.map(c => `『${c.f ? '裏向きのカード' : cname(c)}』`).join('');
       log(`${nm}が${from}${names}を${onto ? `『${cname(onto)}』にセット` : zoneLabel(a.seat ?? who.seat, a.zone) + 'へ'}`);
+      // 司令部の移送（O-91）の(自動B)：手札からプレイされて場に出たら、自軍捨て山の全部を（そのままの順番で）自軍本国の下へ
+      if (a.src === 'hand' && !a.f && !onto && HQ_ZONES.includes(a.zone) && cards.some(c => c.id === HQ_ID)) {
+        const own = S.seats[who.seat], arr = own.z.discard;
+        if (!arr.length) log(`『司令部の移送』の効果：捨て山がないので、移すカードはありませんでした`);
+        else {
+          const got = arr.splice(0).reverse();   // got[0] が捨て山の一番上。上から順に本国の下へ積むので、捨て山の一番下が本国の一番下になる
+          if (own.pk && own.pk !== 'all') own.pk = [];
+          sendGains(who.seat, got.map(c => ({ u: c.u, id: c.id })), 'bottom');
+          log(`『司令部の移送』の効果：${nm}の捨て山${got.length}枚を、そのままの順番で本国の下に移しました`);
+        }
+      }
       return;
     }
     case 'cast': {    // 手札のカード（コマンド）をプレイ：資源の分だけ本国の上から捨て山へ、カードは「プレイ中」（席の cmd）へ。盤の真ん中に出る
@@ -669,6 +681,10 @@ function sendFx(seat, m) {
   else B.conns.filter(x => x.seat === seat).forEach(x => x.conn.send({ k: 'fx', m }));
 }
 const gainBack = (seat, c) => sendGain(seat, { u: c.u, id: c.id }, 'hand');   // 断られた操作のカードを手札へ返す
+function sendGains(seat, cards, to) {   // 何枚もまとめて（司令部の移送で捨て山を丸ごと など）
+  if (seat === mySeat()) gainMany(cards, to);
+  else B.conns.filter(x => x.seat === seat).forEach(x => x.conn.send({ k: 'gains', cards, to }));
+}
 function sendGain(seat, card, to) {
   if (seat === mySeat()) gain(card, to);
   else B.conns.filter(x => x.seat === seat).forEach(x => x.conn.send({ k: 'gain', card, to }));
@@ -707,6 +723,14 @@ const online = () => B.role === 'host' || (B.hostConn && !B.lost);
 // ---------------------------------------------------------------------
 //  自分の本国・手札
 // ---------------------------------------------------------------------
+function gainMany(cards, to) {
+  if (!B.priv) return;
+  if (to === 'hand') B.priv.hand.push(...cards);
+  else if (to === 'top') B.priv.deck.unshift(...cards);
+  else B.priv.deck.push(...cards);
+  savePriv(); render();
+  if (B.role !== 'host') act({ t: 'counts' });
+}
 function gain(card, to) {
   if (!B.priv) return;
   if (to === 'hand') B.priv.hand.push(card);
@@ -940,6 +964,7 @@ async function joinRoom(role) {
       if (g0 && g0 !== B.S.game) { const L = B.S.log[B.S.log.length - 1]; toast(L && /リセット/.test(L.m) ? L.m.replace(/─/g, '').trim() : '盤面がリセットされました'); }
       render(); autoAgain();
     } else if (d.k === 'gain') gain(d.card, d.to);
+    else if (d.k === 'gains') gainMany(d.cards, d.to);
     else if (d.k === 'fx') handleFx(d.m);
     else if (d.k === 'err') toast(d.msg);
   });
@@ -1132,7 +1157,11 @@ const AUTO_FX = {
   'C-47|ハッキング': { k: 'sarasa', n: 3, d: '本国の上3枚から1枚を手札へ、残りは好きな順で本国の下へ' },
   'C-43|政治特権': { k: 'politic', d: 'カード2枚を引き、その後手札1枚を選んで廃棄（ジャンクヤードへ）' }
 };
-const DIANA_ID = 'O-62|ディアナ帰還';   // 場で使うオペレーション（《(0)毎》G1枚ロール→捨て山の上1枚を廃棄→本国1回復）。場のカードのメニューから
+const DIANA_ID = 'O-62|ディアナ帰還';
+// 司令部の移送（O-91）：(自動B) プレイされて場に出たら捨て山を全部、そのままの順で本国の下へ（apply の enter）
+// (自動A) 場にある間、自軍本国のダメージは捨て山の代わりに除外へ（「ダメージ→除外」ボタン）。自軍効果の対象にならない（黒い覇道の候補から外す）
+const HQ_ID = 'O-91|司令部の移送', HQ_ZONES = ['deploy', 'space', 'earth', 'ring'];
+const hqOn = seat => { const st = VS && VS.seats[seat]; return !!st && HQ_ZONES.some(z => (st.z[z] || []).some(c => c.id === HQ_ID && !c.f)); };   // 場で使うオペレーション（《(0)毎》G1枚ロール→捨て山の上1枚を廃棄→本国1回復）。場のカードのメニューから
 const coinCount = c => Object.values(c.cn || {}).reduce((a, b) => a + b, 0);
 // シールド・キャノンの X：場（両者の配備・戦闘エリア・リング）と、持ち主のハンガー・ジャンクヤードにある、名前に「TR」を含む表向きのユニットの枚数（5まで）
 function trCount(seat) {
@@ -1357,7 +1386,7 @@ function render() {
       ctl = (S.active == null ? `<button id="bFirst" class="primary">自分が先攻</button><button id="bFirstR">先攻をランダムで決める</button>`
           : '') + `
         <input type="number" id="bN" min="1" max="50" value="${esc(nVal)}" title="枚数"><span>枚を</span>
-        <button id="bDraw">引く</button><button id="bMill" title="戦闘ダメージ・資源など">本国→捨て山</button><button id="bBanish" title="本国の上から枚数ぶんを表向きで除外へ">本国→除外</button><button id="bHeal" title="回復：捨て山の上から枚数ぶんを、裏向きのまま1枚ずつ本国の上へ">回復</button><button id="bLook" title="サーチ：上から見て選び、残りを上か下へ好きな順で戻す">上から見る</button>
+        <button id="bDraw">引く</button>${hqOn(me) ? `<button id="bDmgX" class="hqdmg" title="司令部の移送が場にあるので、本国のダメージは捨て山の代わりに除外へ（本国の上から枚数ぶん）">ダメージ→除外</button><button id="bMill" title="ダメージ以外で本国の上を捨て山へ移す効果に">本国→捨て山</button>` : '<button id="bMill" title="戦闘ダメージ・資源など">本国→捨て山</button>'}<button id="bBanish" title="本国の上から枚数ぶんを表向きで除外へ">本国→除外</button><button id="bHeal" title="回復：捨て山の上から枚数ぶんを、裏向きのまま1枚ずつ本国の上へ">回復</button><button id="bLook" title="サーチ：上から見て選び、残りを上か下へ好きな順で戻す">上から見る</button>
         ${B.priv.look?.length ? `<button id="bLookOpen" class="primary">見ているカード（${B.priv.look.length}）</button>` : ''}
         ${B.priv.fx && B.priv.fx.t !== 'brief' ? `<button id="bFxOpen" class="primary">『${esc(B.priv.fx.src)}』の続き</button>` : ''}
         <span class="sep"></span>
@@ -1456,6 +1485,12 @@ function wire() {
     if (!online()) return toast('つながっていません');
     const got = B.priv.deck.splice(0, N()); savePriv();
     if (got.length) act({ t: 'enter', cards: got, zone: 'discard', src: 'deck' });
+  });
+  on('bDmgX', () => {
+    if (!online()) return toast('つながっていません');
+    const got = B.priv.deck.splice(0, N()); savePriv();
+    if (!got.length) return toast('本国がありません');
+    act({ t: 'enter', cards: got, zone: 'removed', src: 'deck', why: 'hq' });
   });
   on('bBanish', () => {
     if (!online()) return toast('つながっていません');
@@ -2071,7 +2106,7 @@ function destroyTargets() {
   const out = [];
   VS.seats.forEach((st, si) => FIELD_Z.forEach(z => (st.z[z] || []).forEach(c => [c, ...(c.s || [])].forEach(x => {
     const k = !x.coin && !x.f && x.id && BY_ID.get(x.id);
-    if (k && !['G', 'U', 'A'].includes(k.t) && !x.vb) out.push({ c: x, si, z });
+    if (k && !['G', 'U', 'A'].includes(k.t) && !x.vb && !(x.id === HQ_ID && si === mySeat())) out.push({ c: x, si, z });   // 司令部の移送は自軍効果の対象にならない
   }))));
   return out;
 }

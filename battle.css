@@ -536,3 +536,5 @@ body:has(#battle.on) #toast{bottom:auto;top:56px}
 @keyframes swapGlow{from{box-shadow:0 0 4px #4fd1ff}to{box-shadow:0 0 16px #4fd1ff}}
 #swapBar{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:60;background:#0e2a3a;color:#e8f7ff;border:2px solid #4fd1ff;border-radius:8px;padding:6px 12px;font-size:14px;box-shadow:0 4px 16px #0008;max-width:calc(100vw - 32px)}
 #swapBar button{margin-left:8px}
+/* 司令部の移送（O-91）が場にある間のダメージボタン（捨て山の代わりに除外へ） */
+button.hqdmg { border-color: #d9534f; color: #ffb3ae; box-shadow: 0 0 0 1px rgba(217, 83, 79, .5) inset; }
