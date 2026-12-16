@@ -298,6 +298,7 @@ function apply(a, who) {
       S.castN = (S.castN || 0) + 1;
       const card = { u: c0.u, id: c0.id, o: who.seat, r: false, f: false, s: [], at: S.castN, pay: pay.length };
       seatObj.z.cmd.push(card);
+      if (t1Limited(card.id)) { const k = t1Key(S), T = seatObj.t1 && seatObj.t1.k === k ? seatObj.t1 : (seatObj.t1 = { k, n: [] }); T.n.push(BY_ID.get(card.id).n); }
       log(`${nm}が手札から『${cname(card)}』をプレイ${pay.length ? `（資源${pay.length}：本国の上から${pay.length}枚を捨て山へ）` : ''}${a.short ? '　※国力が足りていないかもしれません' : ''}`);
       return;
     }
@@ -395,6 +396,7 @@ function apply(a, who) {
       const owners = new Set(all.map(c => c.o));
       for (const o of owners) if (!canReach(o)) return `${S.seats[o].name || '持ち主'}がいないので動かせません`;
       takeOut(f);
+      if (f.zone === 'cmd' && t1Limited(f.c.id)) { const T = S.seats[f.seat].t1, i = T && T.k === t1Key(S) ? T.n.indexOf(BY_ID.get(f.c.id).n) : -1; if (i >= 0) T.n.splice(i, 1); }   // 間違えて手札に戻した時は数えない
       all.forEach(c => sendGain(c.o, { u: c.u, id: c.id }, a.to));
       const where = { hand: '手札', top: '本国の上', bottom: '本国の下' }[a.to];
       if (f.c.tk) { log(`${nm}がトークン『${cname(f.c)}』を取り除きました${all.length ? `（セットしていた${all.length}枚は持ち主の${where}へ）` : ''}`); return; }
@@ -805,12 +807,18 @@ const playFromLook = (u, zone, opt) => playFrom(takeFromLook, 'deck', u, zone, o
 // ③効果は人が解決して「解決した」を押す ④持ち主のジャンクヤードへ（apply の cast / resolve）
 const myPow = () => VS && B.priv && VS.seats[mySeat()].su ? gPower(mySeat()) : null;
 function castLabel(x) {
+  if (t1Used(x.id)) return 'プレイできません（【ターン1枚制限】：このターンはプレイ済み）';
   const pw = myPow(), ok = pw ? canPay(x, pw, B.priv.deck.length) : null, res = (x.k && x.k[2]) || 0;
   return `プレイする（${res ? `資源${res}：本国の上から${res}枚を捨て山へ` : '資源なし'}）${ok === false ? '　※国力が足りないかも' : ''}`;
 }
+// 【ターン1枚制限】（97枚）：同じプレイヤーは同じ名前のカードを1ターンに1枚だけプレイできる。管理役が席の t1 に「どのターンに何をプレイしたか」を覚える
+const t1Limited = id => { const x = id && BY_ID.get(id); return !!x && (x.x || []).some(t => t.includes('ターン1枚制限')); };
+const t1Key = S => `${S.game}:${S.turn || 0}`;
+const t1Used = id => { const T = VS && VS.seats[mySeat()].t1; return t1Limited(id) && !!T && T.k === t1Key(VS) && T.n.includes(BY_ID.get(id).n); };
 function castFromHand(u) {
   if (!online()) { toast('つながっていません'); return; }
   const c = B.priv.hand.find(c => c.u === u); if (!c) return;
+  if (t1Used(c.id)) { toast(`『${cname(c)}』は【ターン1枚制限】です。このターンはもうプレイしています`); return; }
   const x = BY_ID.get(c.id), res = (x && x.k && x.k[2]) || 0, pw = myPow();
   if (B.priv.deck.length < res) { toast(`本国が${res}枚ないので資源を払えません`); return; }
   takeFromHand(u);
