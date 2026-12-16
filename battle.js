@@ -264,6 +264,20 @@ function endTurnNow(S) {
   eachCard(S.seats[nx], c => c.r = false);
   log(`── 第${S.turn}ターン ${S.seats[nx].name || `席${nx + 1}`}のターン（${PHASES[0]}：全リロール）──`, 'turn');
 }
+// 帰還ステップ（12/16）：フェイズ送りで帰還ステップに入ったら、両者の戦闘エリア（宇宙・地球・リング）にある物を、その席の配備エリアへロール状態で移す（セットしている物ごと）
+const RETURN_PH = PHASES.indexOf('帰還ステップ');
+function returnStep(S) {
+  const parts = [];
+  S.seats.forEach((st, si) => {
+    const got = [];
+    BATTLE.forEach(z => { const arr = st.z[z]; if (!arr || !arr.length) return; arr.splice(0).forEach(c => { if (!c.coin) c.r = true; got.push(c); }); });
+    if (!got.length) return;
+    st.z.deploy.push(...got);
+    const ns = got.filter(c => !c.coin).map(c => `『${c.f && !c.tk ? '裏向きのカード' : cname(c)}』`);
+    parts.push(`${st.name || `席${si + 1}`}の${ns.length > 4 ? ns.length + '枚' : ns.join('')}`);
+  });
+  if (parts.length) log(`帰還：${parts.join('、')}を配備エリアへロール状態で移しました`, 'phase');
+}
 function log(msg, cls = '') { const S = B.S; S.log.push({ m: msg, c: cls }); if (S.log.length > 300) S.log.splice(0, S.log.length - 300); }
 const zoneLabel = (seat, z) => (B.S.seats[seat].name || `席${seat + 1}`) + 'の' + ZONES[z];
 
@@ -320,6 +334,7 @@ function apply(a, who) {
       const fx = !a.how && AUTO_FX[f.c.id], fxSeat = fx && fx.k === 'draw2' && S.seats[a.ds] ? a.ds | 0 : f.c.o;
       if (fx && !canReach(fxSeat)) return `${S.seats[fxSeat].name || '持ち主'}がいないので自動では解決できません（「手で解決」を使ってください）`;
       f.arr.splice(f.i, 1);
+      if (a.how === 'cut') t1Undo(S, f.seat, f.c.id);   // 打ち消されたカードは【ターン1枚制限】のプレイに数えない（同名をもう一度プレイできる）
       const c = f.c, cs = [c, ...(c.s || [])]; cs.forEach(x => { x.r = false; x.f = false; x.s = []; delete x.on; delete x.cn; delete x.tm; delete x.at; delete x.pay; });
       cs.forEach(x => S.seats[x.o].z.junk.push(x));
       log(`${nm}が『${cname(c)}』を${a.how === 'cut' ? '打ち消されたものとして' : fx ? '解決し（自動）、' : '解決し、'}ジャンクヤードへ`);
@@ -408,7 +423,7 @@ function apply(a, who) {
       const owners = new Set(all.map(c => c.o));
       for (const o of owners) if (!canReach(o)) return `${S.seats[o].name || '持ち主'}がいないので動かせません`;
       takeOut(f);
-      if (f.zone === 'cmd' && t1Limited(f.c.id)) { const T = S.seats[f.seat].t1, i = T && T.k === t1Key(S) ? T.n.indexOf(BY_ID.get(f.c.id).n) : -1; if (i >= 0) T.n.splice(i, 1); }   // 間違えて手札に戻した時は数えない
+      if (f.zone === 'cmd') t1Undo(S, f.seat, f.c.id);   // 間違えて手札に戻した時は数えない
       all.forEach(c => sendGain(c.o, { u: c.u, id: c.id }, a.to));
       const where = { hand: '手札', top: '本国の上', bottom: '本国の下' }[a.to];
       if (f.c.tk) { log(`${nm}がトークン『${cname(f.c)}』を取り除きました${all.length ? `（セットしていた${all.length}枚は持ち主の${where}へ）` : ''}`); return; }
@@ -537,8 +552,10 @@ function apply(a, who) {
     case 'phase':
       if (S.active == null) return '先に先攻を決めてください';
       if (who.seat !== S.active) return '手番の人だけがフェイズを進められます';
+      { const prev = S.phase;
       S.phase = Math.max(0, Math.min(PHASES.length - 1, a.p | 0));
       log(`${PHASES[S.phase]}${a.drew != null ? `（${a.drew ? a.drew + '枚ドロー' : '先攻1ターン目なので引かない'}）` : ''}`, 'phase');
+      if (S.phase === RETURN_PH && prev !== RETURN_PH) returnStep(S); }
       return;
     // ターンエンド（2026-11-16）：手番の人が押すと、まず相手に「エンド前にやることはありますか？」と聞く（S.endAsk）。
     // 相手が「ない」で本当に終わる。「ある」なら相手が済ませて「済んだ」を押すまで待つ。相手がいない時・a.force ならすぐ終わる
@@ -838,6 +855,7 @@ function castLabel(x) {
 // 【ターン1枚制限】（97枚）：同じプレイヤーは同じ名前のカードを1ターンに1枚だけプレイできる。管理役が席の t1 に「どのターンに何をプレイしたか」を覚える
 const t1Limited = id => { const x = id && BY_ID.get(id); return !!x && (x.x || []).some(t => t.includes('ターン1枚制限')); };
 const t1Key = S => `${S.game}:${S.turn || 0}`;
+function t1Undo(S, seat, id) { if (!t1Limited(id)) return; const T = S.seats[seat].t1, i = T && T.k === t1Key(S) ? T.n.indexOf(BY_ID.get(id).n) : -1; if (i >= 0) T.n.splice(i, 1); }
 const t1Used = id => { const T = VS && VS.seats[mySeat()].t1; return t1Limited(id) && !!T && T.k === t1Key(VS) && T.n.includes(BY_ID.get(id).n); };
 function castFromHand(u) {
   if (!online()) { toast('つながっていません'); return; }
