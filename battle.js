@@ -1283,7 +1283,9 @@ const gOpen = new Set();       // 束を広げて見ている席（自分の画�
 function gPower(seat) {
   const pow = {}, cnt = {}, roll = {}, fx = {}; let unk = 0;
   const z = VS.seats[seat].z;
-  for (const c of [...z.G, ...(z.deploy || []).filter(c => c.vb)]) {   // ヴァリアブルで出したカードも、その色の特殊Gとして数える
+  // Gにセットしたキャラクター（バードマン CH-G43：国力を発生する記載以外が無効＝茶1を出す。ナツキ 12/17）も1枚のGとして数える
+  const gSet = z.G.flatMap(g => (g.s || []).filter(x => { const k = !x.f && x.id && BY_ID.get(x.id); return !!k && k.t === 'CH' && !k.gp && gpOf(k); }));
+  for (const c of [...z.G, ...gSet, ...(z.deploy || []).filter(c => c.vb)]) {   // ヴァリアブルで出したカードも、その色の特殊Gとして数える
     if (c.coin) continue;
     const x = !c.f && c.id && BY_ID.get(c.id), gp = x && (c.vb ? vbGp(x) : gpOf(x));
     if (c.vb && x && gp === null) continue;   // 逆側に国力の文面がない（国力は出さない）
@@ -2582,7 +2584,7 @@ window.GW_AUTO = id => {
   if (id === MAXTER_ID) return 'プレイされて場に出ると、ハンガーかジャンクヤードのカード1枚を選んで持ち主の本国か捨て山の上へ';
   if (id === BOAST_ID) return '場にある間、「ガンダム」の名の自軍ユニットがプレイされて場に出ると、指定国力＋資源コストのバルチャーポイントを自動で数える';
   if (id === NOBEL_ID) return 'セットした「特徴:女性」のキャラクターに +2/+2/+2 を自動で足す';
-  if (!BY_ID.get(id)?.gp && gpOf(BY_ID.get(id))) return 'G置き場に置くと国力を自動で数える';
+  if (!BY_ID.get(id)?.gp && gpOf(BY_ID.get(id))) return 'G置き場に置く・Gにセットすると国力を自動で数える';
   const fx = fxOf(id), out = [];
   if (fx.gpCoin) out.push('国力をコインの数+1で自動で数える');
   if (fx.tame) out.push('「貯める」ボタンで手札を本国の下へ＋コイン');
