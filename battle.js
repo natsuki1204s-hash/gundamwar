@@ -274,6 +274,12 @@ function flatSets(S) {      // 前の不具合（セット中のカードにセ�
   })));
 }
 function endTurnNow(S) {
+  S.seats.forEach((st, si) => {   // 御大将（C-28）：ターン終了時に、手札・自軍ハンガーのカード2枚までを選んで廃棄（その人のブラウザで選ぶ）
+    if (!st.odai) return;
+    const n = 2 * st.odai; st.odai = 0;
+    if (canReach(si)) { sendFx(si, { t: 'odai', n, src: '御大将' }); log(`『御大将』の効果（ターン終了時）：${st.name || `席${si + 1}`}が手札・自軍ハンガーのカード${n}枚までを選んで廃棄します`, 'phase'); }
+    else log(`『御大将』の効果（ターン終了時）：${st.name || `席${si + 1}`}は手札・自軍ハンガーのカード${n}枚までを廃棄してください（いないので手で）`, 'phase');
+  });
   returnStep(S, 'ターンエンド');   // 手で戻し忘れた物も、ターンエンドで同じように配備エリアへロールで戻す
   clearTm(S);
   S.endAsk = null; S.sent = null;
@@ -295,6 +301,23 @@ function returnStep(S, why = '帰還') {
     parts.push(`${st.name || `席${si + 1}`}の${ns.length > 4 ? ns.length + '枚' : ns.join('')}`);
   });
   if (parts.length) log(`${why}：${parts.join('、')}を配備エリアへロール状態で移しました`, 'phase');
+}
+// プレイされて場に出たカードの自動処理（12/17、茶単ウォルター）：マックスター&ローズ、ささやかな自慢
+function playedIn(S, seat, cards, nm) {
+  const st = S.seats[seat];
+  for (const c of cards) {
+    if (c.f || !c.id) continue;
+    const x = BY_ID.get(c.id); if (!x) continue;
+    if (c.id === MAXTER_ID) {
+      if (canReach(seat)) { sendFx(seat, { t: 'maxter', src: x.n }); log(`『${x.n}』の効果：${nm}がハンガーかジャンクヤードのカード1枚を選んで、持ち主の本国か捨て山の上に移します`); }
+      else log(`『${x.n}』の効果：ハンガーかジャンクヤードのカード1枚を持ち主の本国か捨て山の上へ（手で）`);
+    }
+    // ささやかな自慢：「名称:ガンダム」（名前にガンダムを含む）の自軍ユニットなら、場の自軍『ささやかな自慢』1枚につき 指定国力＋資源コスト
+    if (UNIT_T.includes(x.t) && /ガンダム/.test(x.n) && x.k && x.k[0] != null) {
+      const nb = HQ_ZONES.reduce((n, z) => n + (st.z[z] || []).filter(b => b.id === BOAST_ID && !b.f).length, 0);
+      if (nb) { const p = ((x.k[0] | 0) + (x.k[2] | 0)) * nb; st.vp = (st.vp || 0) + p; log(`『ささやかな自慢』の効果${nb > 1 ? `（${nb}枚）` : ''}：『${x.n}』（指定国力${x.k[0]}＋資源コスト${x.k[2]}）で${nm}がバルチャーポイント+${p}（計${st.vp}）`); }
+    }
+  }
 }
 function log(msg, cls = '') { const S = B.S; S.log.push({ m: msg, c: cls }); if (S.log.length > 300) S.log.splice(0, S.log.length - 300); }
 const zoneLabel = (seat, z) => (B.S.seats[seat].name || `席${seat + 1}`) + 'の' + ZONES[z];
@@ -339,6 +362,7 @@ function apply(a, who) {
           log(`『司令部の移送』の効果：${nm}の捨て山${got.length}枚を、そのままの順番で本国の下に移しました`);
         }
       }
+      if (a.src === 'hand' && !a.f && !onto && HQ_ZONES.includes(a.zone)) playedIn(S, who.seat, cards, nm);
       return;
     }
     case 'cast': {    // 手札のカード（コマンド）をプレイ：資源の分だけ本国の上から捨て山へ、カードは「プレイ中」（席の cmd）へ。盤の真ん中に出る
@@ -355,7 +379,7 @@ function apply(a, who) {
     case 'resolve': { // プレイ中のカードの効果を解決し終えた（how:'cut'＝打ち消された、'manual'＝自動にしない）→ 持ち主のジャンクヤードへ
       const f = findCard(S, a.u); if (!f || f.zone !== 'cmd' || f.parent) return;
       // 自動解決のカード（AUTO_FX）：効果を動かす席（ふつうは持ち主。密約は引く人）がいるか先に見る
-      const fx = !a.how && AUTO_FX[f.c.id], fxSeat = fx && fx.k === 'draw2' && S.seats[a.ds] ? a.ds | 0 : f.c.o;
+      const fx = !a.how && AUTO_FX[f.c.id], fxSeat = fx && fx.pick && S.seats[a.ds] ? a.ds | 0 : f.c.o;
       if (fx && !canReach(fxSeat)) return `${S.seats[fxSeat].name || '持ち主'}がいないので自動では解決できません（「手で解決」を使ってください）`;
       f.arr.splice(f.i, 1);
       if (a.how === 'cut') t1Undo(S, f.seat, f.c.id);   // 打ち消されたカードは【ターン1枚制限】のプレイに数えない（同名をもう一度プレイできる）
@@ -423,6 +447,7 @@ function apply(a, who) {
       } else {
         card.s = subs; if (card.vb && !['deploy', 'G'].includes(a.zone)) card.vb = false; tz.push(card);
         log(`${nm}が『${cname(card)}』を${zoneLabel(a.seat, a.zone)}へ`);
+        if (f.zone === 'hangar' && f.seat === who.seat && a.seat === who.seat && HQ_ZONES.includes(a.zone) && !card.f) playedIn(S, who.seat, [card], nm);   // ハンガーからのプレイ
       }
       return;
     }
@@ -694,12 +719,30 @@ function apply(a, who) {
       log(`${nm}が捨て山の${a.n ? '上から' : '見ていた'}${n}枚を本国の${a.to === 'top' ? '上' : '下'}へ（この並びのまま）`);
       return;
     }
+    case 'mountDone': {   // 月のマウンテンサイクル：見た中の1枚を手札へ、残り（us の順、最後が一番下）を自軍捨て山の下へ
+      const arr = seatObj.z.discard, pick = arr.find(c => c.u === a.pick);
+      const rest = (a.us || []).map(u => arr.find(c => c.u === u && c !== pick)).filter(Boolean);
+      if (!pick) return '選んだカードが捨て山に見つかりません';
+      if (!canReach(pick.o)) return `${S.seats[pick.o].name || '持ち主'}がいないので動かせません`;
+      [pick, ...rest].forEach(c => arr.splice(arr.indexOf(c), 1));
+      arr.unshift(...rest.slice().reverse());
+      if (seatObj.pk && seatObj.pk !== 'all') seatObj.pk = seatObj.pk.filter(u => u !== pick.u);
+      sendGain(pick.o, { u: pick.u, id: pick.id }, 'hand');
+      log(`${nm}が『${String(a.src || '').slice(0, 30)}』で捨て山の1枚を手札に加え、残り${rest.length}枚を好きな順で捨て山の下に置きました`);
+      return;
+    }
+    case 'vp': {   // バルチャーポイントを手で直す（ささやかな自慢など）
+      const d = Math.max(-50, Math.min(50, a.d | 0)); if (!d) return;
+      seatObj.vp = Math.max(0, (seatObj.vp || 0) + d);
+      log(`${nm}がバルチャーポイントを${d > 0 ? '+' : ''}${d}しました（計${seatObj.vp}）`);
+      return;
+    }
     case 'pshuffle': { const z = PILES.includes(a.zone) ? a.zone : 'discard'; shuffle(seatObj.z[z]); if (z === 'discard') seatObj.pk = null; log(`${nm}が${ZONES[z]}を切りました`); return; }
     case 'rerollAll': eachCard(seatObj, c => c.r = false); log(`${nm}が自分のカードを全てリロール`); return;
     case 'newGame': {   // 盤面リセット（再戦）：場・手札・本国を全部空にして準備からやり直す。same＝同じデッキで（各自のブラウザが自動で準備し直す）
       if (!S.seats[who.seat].name) return;
       S.game++; S.turn = 0; S.active = null; S.phase = null; S.first = null; S.reveal = null; S.pick = null; S.castN = 0;
-      S.seats.forEach(s => { s.z = emptyZones(); s.ready = false; s.dn = 0; s.hn = 0; s.deckName = ''; s.sl = null; s.dt = null; s.su = null; s.mull = 0; s.pk = null; s.sh = null; });
+      S.seats.forEach(s => { s.z = emptyZones(); s.ready = false; s.dn = 0; s.hn = 0; s.deckName = ''; s.sl = null; s.dt = null; s.su = null; s.mull = 0; s.pk = null; s.sh = null; s.vp = 0; s.odai = 0; });
       S.endAsk = null; S.sent = null;
       S.again = a.same ? S.game : null;
       if (B.priv) { B.priv = null; savePriv(); }   // 管理役自身の本国・手札も消す（管理役には盤面の配信が来ないため、ここで）
@@ -1082,9 +1125,16 @@ function cardStats(g) {
   const st = g.v && base && base.alt ? base.alt.stats : base && base.st;   // 変形中は変形後の数字
   if (!st) return null;
   const tot = st.slice();
-  const add = arr => arr.forEach((v, i) => { v = String(v); if (/^[+\-±]?\d+$/.test(v) && /^-?\d+$/.test(tot[i])) tot[i] = String(+tot[i] + +v.replace('±', '')); });
+  // MF などの「3/4」（左右2つの値）は両方に足す。足す側が「1/1」の物は左右それぞれ（12/17）
+  const add = arr => arr.forEach((v, i) => {
+    v = String(v); const T = String(tot[i]), tl = /^(-?\d+)\/(-?\d+)$/.exec(T), vl = /^([+\-±]?\d+)\/([+\-±]?\d+)$/.exec(v), n = x => +String(x).replace('±', '');
+    if (/^[+\-±]?\d+$/.test(v)) { if (/^-?\d+$/.test(T)) tot[i] = String(+T + n(v)); else if (tl) tot[i] = `${+tl[1] + n(v)}/${+tl[2] + n(v)}`; }
+    else if (vl && tl) tot[i] = `${+tl[1] + n(vl[1])}/${+tl[2] + n(vl[2])}`;
+    else if (vl && /^-?\d+$/.test(T)) tot[i] = `${+T + n(vl[1])}/${+T + n(vl[2])}`;
+  });
   for (const x of g.s || []) { const c = x.id && BY_ID.get(x.id); if (c && c.st) add(c.st); }
   for (const x of g.s || []) if (!x.f && fxOf(x.id).trBoost) { const n = trCount(x.o ?? g.o); add([n, n, n]); }   // シールド・キャノン（自動）
+  if (g.id === NOBEL_ID && !g.f) for (const x of g.s || []) if (isFemaleCh(x)) add([2, 2, 2]);   // ノーベルガンダム：女性キャラ +2/+2/+2（自動）
   coinMods([g, ...(g.s || [])]).forEach(add);
   [g, ...(g.s || [])].forEach(x => x.tm && add(x.tm.d));
   return tot;
@@ -1113,7 +1163,7 @@ function slot(c, src, lead = false) {
   if (c.coin) return `<div class="slot ctok" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(c.u)}" data-coin="1" title="${esc(c.coin)} ${c.n}枚（カードに落とすと乗せます）"><div class="mc ctk"><span>${esc(c.coin.replace(/コイン$/, '') || 'コイン')}</span><b>×${c.n}</b></div></div>`;
   const known = c.id && BY_ID.get(c.id);
   const depth = x => { let d = 0, y = x; while (y && y.on && d < 20) { y = (c.s || []).find(z => z.u === y.on); d++; } return d; };
-  const subs = (c.s || []).map(x => { const on = x.on && (c.s || []).find(z => z.u === x.on), dp = depth(x); return `<div class="sub${x.r ? ' r' : ''}${dp ? ' on' : ''}" style="${dp ? `--dp:${dp}` : ''}" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(x.u)}" ${x.id ? `data-cid="${esc(x.id)}"` : ''} title="${on ? `『${esc(on.f && !on.id ? '裏向きのカード' : cname(on))}』の上にセットしているカード` : 'セットしているカード'}。押すとこのカードだけ動かせます（手札・本国・捨て山など）。このカードの上にさらにセットするには、ここへ落とします">${dp ? '↳'.repeat(Math.min(dp, 3)) : ''}${esc(x.f && !x.id ? '裏向き' : cname(x))}${Object.keys(x.cn || {}).length ? ` ●${Object.values(x.cn).reduce((a, b) => a + b, 0)}` : ''}${x.tm ? ` <span class="tms" title="${esc(tmTitle(x.tm))}">${esc(tmLabel(x.tm))}</span>` : ''}${!x.f && fxOf(x.id).trBoost ? (n => ` <span class="tms auto" title="自動：場・自軍ハンガー・自軍ジャンクヤードの「名称:TR」のユニット${n}枚（5まで）→ +${n}/+${n}/+${n}（合計に足しています）">自動+${n}</span>`)(trCount(x.o ?? c.o)) : ''}</div>`; }).join('');
+  const subs = (c.s || []).map(x => { const on = x.on && (c.s || []).find(z => z.u === x.on), dp = depth(x); return `<div class="sub${x.r ? ' r' : ''}${dp ? ' on' : ''}" style="${dp ? `--dp:${dp}` : ''}" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(x.u)}" ${x.id ? `data-cid="${esc(x.id)}"` : ''} title="${on ? `『${esc(on.f && !on.id ? '裏向きのカード' : cname(on))}』の上にセットしているカード` : 'セットしているカード'}。押すとこのカードだけ動かせます（手札・本国・捨て山など）。このカードの上にさらにセットするには、ここへ落とします">${dp ? '↳'.repeat(Math.min(dp, 3)) : ''}${esc(x.f && !x.id ? '裏向き' : cname(x))}${Object.keys(x.cn || {}).length ? ` ●${Object.values(x.cn).reduce((a, b) => a + b, 0)}` : ''}${x.tm ? ` <span class="tms" title="${esc(tmTitle(x.tm))}">${esc(tmLabel(x.tm))}</span>` : ''}${!x.f && fxOf(x.id).trBoost ? (n => ` <span class="tms auto" title="自動：場・自軍ハンガー・自軍ジャンクヤードの「名称:TR」のユニット${n}枚（5まで）→ +${n}/+${n}/+${n}（合計に足しています）">自動+${n}</span>`)(trCount(x.o ?? c.o)) : ''}${c.id === NOBEL_ID && !c.f && isFemaleCh(x) ? ' <span class="tms auto" title="自動：ノーベルガンダムにセットされている「特徴:女性」のキャラクターは +2/+2/+2（合計に足しています）">自動+2</span>' : ''}</div>`; }).join('');
   const tot = !c.f ? groupStats(c) : null;
   const tmc = hasTm(c) ? ' tm' : '';
   // 場のユニットは今の戦闘力（変形・セット・コイン・一時修正込み）をカードの下に大きく（2026-11-17）。元から変わった数字は色を変える
@@ -1198,8 +1248,21 @@ const AUTO_FX = {
   'C-9|中東国の支援': { k: 'draw', n: 2, d: 'カード2枚を引く' },
   'C-33|急ごしらえ': { k: 'hasty', d: '解決時の手札が4枚以上なら1枚、3枚以下なら2枚引く' },
   'C-47|ハッキング': { k: 'sarasa', n: 3, d: '本国の上3枚から1枚を手札へ、残りは好きな順で本国の下へ' },
-  'C-43|政治特権': { k: 'politic', d: 'カード2枚を引き、その後手札1枚を選んで廃棄（ジャンクヤードへ）' }
+  'C-43|政治特権': { k: 'politic', d: 'カード2枚を引き、その後手札1枚を選んで廃棄（ジャンクヤードへ）' },
+  // 2026-12-17 茶単ウォルター（ナツキのデッキ）の3枚。pick＝効果を動かすプレイヤーを選ぶ（ボタンが2つになる）
+  'C-8|月のマウンテンサイクル': { k: 'mount', n: 5, pick: '見る', d: 'プレイヤー1人が自軍捨て山の上5枚から1枚を手札へ、残りは好きな順で捨て山の下へ' },
+  'C-28|御大将': { k: 'odai', d: '捨て山の上3枚を引く。ターン終了時に手札・自軍ハンガーから2枚までを選んで廃棄' },
+  'C-22|出土品': { k: 'dig', d: 'ジャンクヤードのユニット1枚を選んで自軍ハンガーへ' }
 };
+AUTO_FX['C-7|密約'].pick = '2枚引く';
+// プレイされて場に出た時の自動処理（apply の enter / ハンガーからの move → playedIn）
+const MAXTER_ID = 'U-G100|ガンダムマックスター&ガンダムローズ';   // (自動B) ハンガーかジャンクヤードのカード1枚を持ち主の本国か捨て山の上へ
+const BOAST_ID = 'O-X69|ささやかな自慢';   // (自動D)「名称:ガンダム」の自軍ユニットがプレイされて場に出たら、指定国力＋資源コストだけバルチャーポイント
+const NOBEL_ID = 'U-G61|ノーベルガンダム';   // (自動A) セットされている「特徴:女性」のキャラクターは +2/+2/+2
+const isFemaleCh = x => { const k = !x.f && x.id && BY_ID.get(x.id); return !!k && k.t === 'CH' && (k.tr || []).includes('女性'); };
+// G置き場にあるキャラクターの国力（バードマン CH-G43「このカードは、茶国力1を発生する」）。Gのデータ（gp）が無い物だけ文面から読む
+const GP_SELF = /このカードは、?(白|青|緑|黒|赤|茶|紫)国力(\d)を発生する/;
+const gpOf = x => { if (!x) return x; if (x.gp || x.t !== 'CH') return x.gp; const m = GP_SELF.exec((x.x || []).join('/')); return m ? [m[1], +m[2], ''] : undefined; };
 const DIANA_ID = 'O-62|ディアナ帰還';
 // 司令部の移送（O-91）：(自動B) プレイされて場に出たら捨て山を全部、そのままの順で本国の下へ（apply の enter）
 // (自動A) 場にある間、自軍本国のダメージは捨て山の代わりに除外へ（「ダメージ→除外」ボタン）。自軍効果の対象にならない（黒い覇道の候補から外す）
@@ -1222,7 +1285,7 @@ function gPower(seat) {
   const z = VS.seats[seat].z;
   for (const c of [...z.G, ...(z.deploy || []).filter(c => c.vb)]) {   // ヴァリアブルで出したカードも、その色の特殊Gとして数える
     if (c.coin) continue;
-    const x = !c.f && c.id && BY_ID.get(c.id), gp = x && (c.vb ? vbGp(x) : x.gp);
+    const x = !c.f && c.id && BY_ID.get(c.id), gp = x && (c.vb ? vbGp(x) : gpOf(x));
     if (c.vb && x && gp === null) continue;   // 逆側に国力の文面がない（国力は出さない）
     if (!gp || gp === '?') { unk++; continue; }
     const [col, , cond] = gp, k = gpAmount(c, gp);
@@ -1261,7 +1324,7 @@ function gSummary(seat) {
   }).join('') + (unk ? `<span class="gchip unk" title="出す国力がデータで分からないG（裏向き・効果で決まる物など）。人が判断してください">？${unk}</span>` : '');
   const tog = arr.length ? `<span class="gtog" data-gtog="${seat}">${gOpen.has(seat) ? '束ねる' : '広げる'}</span>` : '';
   const nv = (VS.seats[seat].z.deploy || []).filter(c => c.vb).length;
-  return `<div class="zl gsum" title="今発生している国力 ${total}${nv ? `（配備エリアのヴァリアブル${nv}枚を含む）` : ''}">G<b>${arr.length ? arr.length + '枚' : ''}${nv ? `<small title="配備エリアにヴァリアブルで出したカード">+V${nv}</small>` : ''}</b>${chips}${tog}</div>`;
+  return `<div class="zl gsum" title="今発生している国力 ${total}${nv ? `（配備エリアのヴァリアブル${nv}枚を含む）` : ''}">G<b>${arr.length ? arr.length + '枚' : ''}${nv ? `<small title="配備エリアにヴァリアブルで出したカード">+V${nv}</small>` : ''}</b>${chips}${vpBadge(seat)}${tog}</div>`;
 }
 function gZoneHtml(seat) {
   const arr = VS.seats[seat].z.G;
@@ -1285,7 +1348,7 @@ function gZoneHtml(seat) {
 // 束ねている時の特殊G・裏向きなど：細い札にする（ロールは横にせず暗くして「ロール」と書く）
 function gSlim(c) {
   if (c.coin) return slot(c, 'pub');
-  const x = !c.f && c.id && BY_ID.get(c.id), col = x ? (x.gp ? x.gp[0] : x.c) : null;
+  const x = !c.f && c.id && BY_ID.get(c.id), col = x ? (gpOf(x) ? gpOf(x)[0] : x.c) : null;
   const subs = (c.s || []).length ? `<span class="gss">+${c.s.length}</span>` : '';
   const tame = x && fxOf(c.id).gpCoin ? `<span class="gtame" title="貯めG：コイン${coinCount(c)}個 → ${x.gp ? x.gp[0] : x.c}国力${coinCount(c) + 1}">●${coinCount(c)}<b>${coinCount(c) + 1}</b></span>` : '';
   return `<div class="gb gsl${c.r ? ' allr' : ''}" draggable="${isPlayer()}" data-src="pub" data-u="${esc(c.u)}" ${x ? `data-cid="${esc(c.id)}"` : ''} style="--cc:${col ? `var(--c-${col})` : '#2b3550'}" title="${esc(x ? x.n : '裏向きのカード')}">
@@ -1302,12 +1365,19 @@ function gbMenu(seat, col, x, y) {
     ['束を広げる', () => { gOpen.add(seat); render(); }]
   ], { cid: 'BASIC|' + col });;
 }
+// バルチャーポイント（ささやかな自慢 O-X69 が場にある時か、1点以上ある時だけ）。自分の席は ± で直せる。G置き場の見出しと席の帯に出す
+function vpBadge(seat) {
+  const s = VS.seats[seat], boast = HQ_ZONES.some(z => (s.z[z] || []).some(c => c.id === BOAST_ID && !c.f));
+  if (!s.vp && !boast) return '';
+  const mine = seat === mySeat() && isPlayer();
+  return `<span class="vpt"${mine ? ' data-vp="1"' : ''} title="バルチャーポイント${boast ? '（ささやかな自慢：「ガンダム」の名のユニットがプレイされて場に出ると自動で増えます）' : ''}${mine ? '。押すと手で増減できます' : ''}">VP<b>${s.vp || 0}</b></span>`;
+}
 function seatStrip(seat, me) {
   const s = VS.seats[seat];
   const status = !s.name ? '<span class="off">（空席）</span>' : s.online ? '' : '<span class="off">（切断中）</span>';
   const act = VS.active === seat ? '<span class="act">● ターンプレイヤー</span>' : '';
   const hand = me ? '' : ` 手札 <b>${s.hn}</b>枚 ${s.hn ? '<span style="letter-spacing:-2px">' + '▮'.repeat(Math.min(s.hn, 20)) + '</span>' : ''}`;
-  return `<div class="bstrip"><b>${esc(s.name || `席${seat + 1}`)}</b>${status}${act}<span>${s.ready ? (seat === mySeat() && B.priv && B.priv.dname ? esc(B.priv.dname) : '準備OK') : (s.name ? '準備中…' : '')}</span><span>${hand}</span></div>`;
+  return `<div class="bstrip"><b>${esc(s.name || `席${seat + 1}`)}</b>${status}${act}${vpBadge(seat)}<span>${s.ready ? (seat === mySeat() && B.priv && B.priv.dname ? esc(B.priv.dname) : '準備OK') : (s.name ? '準備中…' : '')}</span><span>${hand}</span></div>`;
 }
 function phaseBar(S, me) {
   // 左端の縦長の欄：今どのフェイズか
@@ -1371,7 +1441,7 @@ function castOverlay() {
     const who = esc(VS.seats[si].name || `席${si + 1}`), mine = isPlayer() && si === mySeat(), top = c.u === last;
     const fx = AUTO_FX[c.id], opn = esc(VS.seats[1 - si]?.name || '相手');
     const res = !fx ? `<button class="primary mini" data-resolve="${esc(c.u)}" title="効果を解決し終えたら押します。カードは${who}のジャンクヤードへ">解決した</button>`
-      : fx.k === 'draw2' ? `<button class="primary mini" data-resolve="${esc(c.u)}" data-ds="${si}" title="自動：${who}が2枚引いて、カードはジャンクヤードへ">${who}が2枚引く</button><button class="primary mini" data-resolve="${esc(c.u)}" data-ds="${1 - si}" title="自動：${opn}が2枚引いて、カードはジャンクヤードへ">${opn}が2枚引く</button><button class="mini" data-resolve="${esc(c.u)}" data-how="manual" title="自動にしないで、手で解決した時">手で解決</button>`
+      : fx.pick ? `<button class="primary mini" data-resolve="${esc(c.u)}" data-ds="${si}" title="自動：${who}が効果を使って、カードはジャンクヤードへ">${who}が${fx.pick}</button><button class="primary mini" data-resolve="${esc(c.u)}" data-ds="${1 - si}" title="自動：${opn}が効果を使って、カードはジャンクヤードへ">${opn}が${fx.pick}</button><button class="mini" data-resolve="${esc(c.u)}" data-how="manual" title="自動にしないで、手で解決した時">手で解決</button>`
       : `<button class="primary mini" data-resolve="${esc(c.u)}" title="自動：${esc(fx.d)}。カードは${who}のジャンクヤードへ">解決する（自動）</button><button class="mini" data-resolve="${esc(c.u)}" data-how="manual" title="自動にしないで、手で解決した時">手で解決</button>`;
     const btn = isPlayer() ? `<div class="cbtn">${res}
       <button class="mini" data-resolve="${esc(c.u)}" data-how="cut" title="打ち消された時。カードは${who}のジャンクヤードへ">打ち消された</button>
@@ -2118,13 +2188,26 @@ function lookMenu(u, x, y) {
 // ---------------------------------------------------------------------
 function autoHost(fx, c, seat) {
   const S = B.S, src = cname(c);
-  if (fx.k === 'pdraw2') {   // 宝物没収：捨て山の上2枚を手札へ
-    const st = S.seats[c.o], arr = st.z.discard, n = Math.min(2, arr.length);
+  const pdraw = want => {   // 捨て山の上 want 枚を手札へ
+    const st = S.seats[c.o], arr = st.z.discard, n = Math.min(want, arr.length);
     if (!n) { log(`『${src}』：捨て山がないので引けませんでした`); return; }
     const got = arr.splice(arr.length - n, n).reverse();
     if (st.pk && st.pk !== 'all') st.pk = st.pk.filter(u => !got.some(x => x.u === u));
     got.forEach(x => sendGain(x.o, { u: x.u, id: x.id }, 'hand'));
-    log(`『${src}』：捨て山の上から${n}枚を手札に加えました${n < 2 ? '（捨て山が1枚だけでした）' : ''}`);
+    log(`『${src}』：捨て山の上から${n}枚を手札に加えました${n < want ? `（捨て山が${n}枚だけでした）` : ''}`);
+  };
+  if (fx.k === 'pdraw2') { pdraw(2); return; }   // 宝物没収
+  if (fx.k === 'odai') {   // 御大将：捨て山の上3枚を引く。ターン終了時の廃棄は endTurnNow で（席の odai に数えておく）
+    pdraw(3);
+    const st = S.seats[c.o]; st.odai = (st.odai || 0) + 1;
+    log(`『${src}』：ターン終了時に、手札・自軍ハンガーのカード2枚までを選んで廃棄します`);
+    return;
+  }
+  if (fx.k === 'mount') {   // 月のマウンテンサイクル：選ばれたプレイヤーの捨て山の上5枚を、その人のブラウザにだけ見せる
+    const arr = S.seats[seat].z.discard, cards = arr.slice(-(fx.n || 5)).reverse().map(x => ({ u: x.u, id: x.id }));
+    if (!cards.length) { log(`『${src}』：${S.seats[seat].name || '選ばれたプレイヤー'}の捨て山がないので何も起きませんでした`); return; }
+    log(`『${src}』：${S.seats[seat].name || '選ばれたプレイヤー'}が捨て山の上から${cards.length}枚を見ています`);
+    sendFx(seat, { t: 'mount', cards, src });
     return;
   }
   sendFx(seat, { t: fx.k === 'draw2' ? 'draw' : fx.k, n: fx.n || 2, src });
@@ -2133,7 +2216,7 @@ function autoHost(fx, c, seat) {
 function handleFx(m) {
   if (!B.priv || !m) return;
   const P = B.priv;
-  if (P.fx && P.fx.cards && m.t !== 'briefDone' && m.t !== 'draw') { P.deck.unshift(...P.fx.cards); P.fx = null; }   // やりかけの物は本国の上へ戻してから
+  if (P.fx && P.fx.cards && ['sarasa', 'brief'].includes(P.fx.t) && m.t !== 'briefDone' && m.t !== 'draw') { P.deck.unshift(...P.fx.cards); P.fx = null; }   // やりかけの物は本国の上へ戻してから
   if (m.t === 'draw') { const n = draw(m.n); render(); act({ t: 'note', msg: `『${m.src}』の効果でカードを${n}枚引きました` }); return; }
   if (m.t === 'hasty') {   // 急ごしらえ：解決時の手札（このカードはもう手札にない）で引く枚数が決まる
     const h = P.hand.length, n = draw(h >= 4 ? 1 : 2); render();
@@ -2164,7 +2247,25 @@ function handleFx(m) {
     act({ t: 'note', msg: pick.length ? `『${F.src}』：選ばれた${pick.length}枚を手札に加えました${rest.length ? `（残り${rest.length}枚は本国の上）` : ''}` : `『${F.src}』：表にした${rest.length}枚を本国の上に戻しました` });
     return;
   }
-  if (m.t === 'destroy') { P.fx = { t: 'destroy', src: m.src, sel: null }; savePriv(); render(); openFx(); }
+  if (m.t === 'destroy') { P.fx = { t: 'destroy', src: m.src, sel: null }; savePriv(); render(); openFx(); return; }
+  // 12/17 茶単ウォルター：月のマウンテンサイクル（捨て山の上を見る。中身は管理役から届く）・出土品・マックスター&ローズ・御大将（ターン終了時の廃棄）
+  if (m.t === 'mount') { P.fx = { t: 'mount', src: m.src, cards: (m.cards || []).filter(c => BY_ID.has(c.id)).slice(0, 10), sel: null }; savePriv(); render(); openFx(); return; }
+  if (m.t === 'dig' || m.t === 'maxter') { P.fx = { t: m.t, src: m.src, sel: null }; savePriv(); render(); openFx(); return; }
+  if (m.t === 'odai') { P.fx = { t: 'odai', src: m.src, n: Math.max(1, m.n | 0), sels: [] }; savePriv(); render(); openFx(); }
+}
+// 出土品：両者のジャンクヤードにある表向きのユニット。マックスター&ローズ：両者のハンガー・ジャンクヤードのカード
+function pileTargets(zones, unitOnly) {
+  const out = [];
+  VS.seats.forEach((st, si) => zones.forEach(z => (st.z[z] || []).forEach(c => {
+    const k = !c.coin && !c.f && c.id && BY_ID.get(c.id);
+    if (k && (!unitOnly || UNIT_T.includes(k.t))) out.push({ c, si, z });
+  })));
+  return out;
+}
+// 御大将：自分の手札と自軍ハンガーのカード
+function odaiTargets() {
+  const me = mySeat();
+  return [...B.priv.hand.map(c => ({ c, z: 'hand' })), ...(VS.seats[me].z.hangar || []).filter(c => !c.coin).map(c => ({ c, z: 'hangar' }))];
 }
 // 黒い覇道の対象：場の表向きのカードのうち、G・ユニット（ACE・ヴァリアブルも）とコイン以外。セットしているキャラも1枚ずつ
 const FIELD_Z = ['deploy', 'space', 'earth', 'ring', 'hangar', 'G'];
@@ -2187,6 +2288,22 @@ function openFx() {
     body = `<p class="note">本国の上から${L.length}枚です（左が上から1枚目）。手札に入れる1枚を押して選び、残りは ◀ ▶ で並べてください。残りは左から順に本国の下へ入ります（右端が一番下）。中身はあなたにしか見えません。</p>
       <div class="plist">${L.map((c, i) => card(c, i, `<div class="lk"><button data-mv="${i}" data-d="-1" ${i ? '' : 'disabled'}>◀</button><span class="idx">${F.sel === c.u ? '手札へ' : i + 1}</span><button data-mv="${i}" data-d="1" ${i < L.length - 1 ? '' : 'disabled'}>▶</button></div>`)).join('')}</div>`;
     ok = `<button id="fxOk" class="primary" ${F.sel ? '' : 'disabled'}>選んだ1枚を手札へ・残り${L.length - 1}枚を本国の下へ</button>`;
+  } else if (F.t === 'mount') {
+    const L = F.cards;
+    body = `<p class="note">捨て山の上から${L.length}枚です（左が上から1枚目）。手札に入れる1枚を押して選び、残りは ◀ ▶ で並べてください。残りは左から順に捨て山の下へ入ります（右端が一番下）。中身はあなたにしか見えません。</p>
+      <div class="plist">${L.map((c, i) => card(c, i, `<div class="lk"><button data-mv="${i}" data-d="-1" ${i ? '' : 'disabled'}>◀</button><span class="idx">${F.sel === c.u ? '手札へ' : i + 1}</span><button data-mv="${i}" data-d="1" ${i < L.length - 1 ? '' : 'disabled'}>▶</button></div>`)).join('')}</div>`;
+    ok = `<button id="fxOk" class="primary" ${F.sel ? '' : 'disabled'}>選んだ1枚を手札へ・残り${L.length - 1}枚を捨て山の下へ</button>`;
+  } else if (F.t === 'dig' || F.t === 'maxter') {
+    const T = F.t === 'dig' ? pileTargets(['junk'], true) : pileTargets(['hangar', 'junk']), me = mySeat(), has = F.sel && T.some(x => x.c.u === F.sel);
+    body = `<p class="note">${F.t === 'dig' ? 'ジャンクヤードにあるユニットです。自軍ハンガーに移す1枚を押して選んでください。' : 'ハンガーとジャンクヤードのカードです。1枚を押して選び、持ち主の本国の上か捨て山の上に移してください。'}</p>
+      <div class="plist">${T.map(({ c, si, z }, i) => card(c, i, `<div class="idx">${si === me ? '自分' : '相手'}の${esc(ZONES[z])}</div>`)).join('') || '<div class="note">（対象になるカードがありません）</div>'}</div>`;
+    ok = F.t === 'dig' ? `<button id="fxOk" class="primary" ${has ? '' : 'disabled'}>選んだユニットを自軍ハンガーへ</button>`
+      : `<button id="fxOk" class="primary" ${has ? '' : 'disabled'}>持ち主の本国の上へ</button><button id="fxOk2" class="primary" ${has ? '' : 'disabled'}>持ち主の捨て山の上へ</button>`;
+  } else if (F.t === 'odai') {
+    const T = odaiTargets(), sel = F.sels.filter(u => T.some(x => x.c.u === u));
+    body = `<p class="note">『御大将』のターン終了時の効果です。手札と自軍ハンガーから、廃棄するカードを${F.n}枚まで押して選んでください（ジャンクヤードへ行きます）。廃棄しなくても構いません。</p>
+      <div class="plist">${T.map(({ c, z }, i) => `<div class="${sel.includes(c.u) ? 'fxsel' : ''}" data-fx="${esc(c.u)}">${slot(c, 'list').replace(/draggable="(true|false)"/g, 'draggable="false"')}<div class="idx">${z === 'hand' ? '手札' : 'ハンガー'}</div></div>`).join('') || '<div class="note">（手札もハンガーもありません）</div>'}</div>`;
+    ok = `<button id="fxOk" class="primary">${sel.length ? `選んだ${sel.length}枚を廃棄する` : '廃棄しないで終わる'}</button>`;
   } else if (F.t === 'politic') {
     const H = B.priv.hand;
     body = `<p class="note">あなたの手札です。廃棄する1枚を押して選んでください（ジャンクヤードへ行きます）。</p>
@@ -2203,8 +2320,16 @@ function openFx() {
   if (!fxDlg.open) fxDlg.showModal();
   const done = msg => { B.priv.fx = null; savePriv(); fxDlg.close(); render(); if (msg) act({ t: 'note', msg }); };
   fxDlg.querySelector('#fxClose').onclick = () => { fxDlg.close(); render(); };
+  fxDlg.querySelector('#fxOk2') && (fxDlg.querySelector('#fxOk2').onclick = () => {   // マックスター&ローズ：持ち主の捨て山の上へ
+    const t = pileTargets(['hangar', 'junk']).find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
+    act({ t: 'note', msg: `『${F.src}』の効果で『${cname(t.c)}』を持ち主の捨て山の上に移しました` });
+    act({ t: 'move', u: t.c.u, seat: t.c.o ?? t.si, zone: 'discard' });
+    done();
+  });
   fxDlg.querySelector('#fxNo').onclick = () => {
     if (F.t === 'sarasa') { B.priv.deck.unshift(...F.cards); done(`『${F.src}』の効果をやめました（見ていた${F.cards.length}枚は本国の上へ元の順で）`); }
+    else if (F.t === 'mount') done(`『${F.src}』の効果をやめました（捨て山はそのまま）`);
+    else if (F.t === 'odai') done(`『${F.src}』：廃棄しないで終えました`);
     else done(`『${F.src}』の効果をやめました${F.t === 'politic' ? '（手札の廃棄はしていません）' : '（対象なし）'}`);
   };
   fxDlg.querySelector('#fxOk').onclick = () => {
@@ -2213,6 +2338,29 @@ function openFx() {
       const rest = F.cards.filter(c => c !== pick);
       B.priv.hand.push(pick); B.priv.deck.push(...rest);
       done(`『${F.src}』：1枚を手札に加え、残り${rest.length}枚を好きな順で本国の下に置きました`);
+    } else if (F.t === 'mount') {
+      const pick = F.cards.find(c => c.u === F.sel); if (!pick) return;
+      if (!online()) return toast('つながっていません');
+      act({ t: 'mountDone', pick: pick.u, us: F.cards.filter(c => c !== pick).map(c => c.u), src: F.src });
+      done();
+    } else if (F.t === 'dig') {
+      const t = pileTargets(['junk'], true).find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
+      act({ t: 'move', u: t.c.u, seat: mySeat(), zone: 'hangar' });
+      done(`『${F.src}』の効果で『${cname(t.c)}』を自軍ハンガーに移しました`);
+    } else if (F.t === 'maxter') {
+      const t = pileTargets(['hangar', 'junk']).find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
+      act({ t: 'note', msg: `『${F.src}』の効果で『${cname(t.c)}』を持ち主の本国の上に移しました` });
+      act({ t: 'leave', u: t.c.u, to: 'top' });
+      done();
+    } else if (F.t === 'odai') {
+      if (!online()) return toast('つながっていません');
+      const T = odaiTargets(), sel = T.filter(x => F.sels.includes(x.c.u)).slice(0, F.n);
+      B.priv.fx = null; savePriv(); fxDlg.close();
+      const hs = sel.filter(x => x.z === 'hand').map(x => takeFromHand(x.c.u)).filter(Boolean);
+      render();
+      if (hs.length) act({ t: 'enter', cards: hs, zone: 'junk', src: 'hand' });
+      sel.filter(x => x.z === 'hangar').forEach(x => act({ t: 'move', u: x.c.u, seat: x.c.o ?? mySeat(), zone: 'junk' }));
+      act({ t: 'note', msg: sel.length ? `『${F.src}』で手札・ハンガーから${sel.length}枚を廃棄しました` : `『${F.src}』：廃棄しないで終えました` });
     } else if (F.t === 'politic') {
       if (!online()) return toast('つながっていません');
       const c = takeFromHand(F.sel); if (!c) { openFx(); return; }
@@ -2229,7 +2377,9 @@ function openFx() {
   fxDlg.querySelector('.plist').onclick = e => {
     const mv = e.target.closest('[data-mv]');
     if (mv) { const L = F.cards, i = +mv.dataset.mv, j = i + +mv.dataset.d; [L[i], L[j]] = [L[j], L[i]]; savePriv(); openFx(); return; }
-    const f = e.target.closest('[data-fx]'); if (f) { F.sel = F.sel === f.dataset.fx ? null : f.dataset.fx; savePriv(); openFx(); }
+    const f = e.target.closest('[data-fx]'); if (!f) return;
+    if (F.t === 'odai') { const u = f.dataset.fx, i = F.sels.indexOf(u); if (i >= 0) F.sels.splice(i, 1); else if (F.sels.length < F.n) F.sels.push(u); else return toast(`${F.n}枚までです`); savePriv(); openFx(); return; }
+    F.sel = F.sel === f.dataset.fx ? null : f.dataset.fx; savePriv(); openFx();
   };
   fxDlg.querySelector('.plist').onmouseover = e => { const t = e.target.closest('[data-cid]'); if (t) showPrev(t.dataset.cid); };
 }
@@ -2337,6 +2487,8 @@ root.addEventListener('click', e => {
     if (v) menu(e.clientX, e.clientY, cname({ id: v.dataset.cid }), [], { cid: v.dataset.cid, u: v.dataset.src === 'pub' ? v.dataset.u : undefined });
     return;
   }
+  const vb = e.target.closest('[data-vp]');
+  if (vb) { menu(e.clientX, e.clientY, `バルチャーポイント ${VS.seats[mySeat()].vp || 0}`, [1, -1, 5, -5].map(d => [`${d > 0 ? '+' : ''}${d}`, () => act({ t: 'vp', d })])); return; }
   const cz = e.target.closest('[data-coinzone]');
   if (cz) { const z = cz.dataset.coinzone; coinPick(e.clientX, e.clientY, `${ZONES[z]}に置くコイン`, n => act({ t: 'coinPut', zone: z, name: n, n: 1 }), () => openTok({ zone: z })); return; }
   const t = e.target.closest('[data-u]'); if (!t) return;
@@ -2427,6 +2579,10 @@ window.GW_AUTO = id => {
   if (AUTO_FX[id]) return '自動解決：' + AUTO_FX[id].d;
   if (id === DIANA_ID) return '場のカードのメニューから一発で使える（G1枚ロール→捨て山の上1枚を廃棄→本国1回復）';
   if (id === HQ_ID) return '場に出ると捨て山を全部そのままの順で本国の下へ。場にある間「ダメージ→除外」ボタン';
+  if (id === MAXTER_ID) return 'プレイされて場に出ると、ハンガーかジャンクヤードのカード1枚を選んで持ち主の本国か捨て山の上へ';
+  if (id === BOAST_ID) return '場にある間、「ガンダム」の名の自軍ユニットがプレイされて場に出ると、指定国力＋資源コストのバルチャーポイントを自動で数える';
+  if (id === NOBEL_ID) return 'セットした「特徴:女性」のキャラクターに +2/+2/+2 を自動で足す';
+  if (!BY_ID.get(id)?.gp && gpOf(BY_ID.get(id))) return 'G置き場に置くと国力を自動で数える';
   const fx = fxOf(id), out = [];
   if (fx.gpCoin) out.push('国力をコインの数+1で自動で数える');
   if (fx.tame) out.push('「貯める」ボタンで手札を本国の下へ＋コイン');
