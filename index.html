@@ -60,6 +60,7 @@ main{height:calc(100% - 48px)}
 #bdReload{margin-left:auto;font-size:12px;padding:3px 10px}
 body:not(.vbuilder) #bdReload{display:none}
 .more{display:block;margin:10px auto}
+.abadge{display:inline-block;font-size:11px;padding:0 5px;border-radius:3px;background:#1f4d3a;color:#8ff0c0;margin-left:6px;vertical-align:1px;cursor:help}
 .tbadge{display:inline-block;font-size:11px;padding:0 5px;border-radius:3px;background:#2d3240;color:#c9cfdb;margin-right:6px;vertical-align:1px}
 
 .deckhead{padding:10px 12px;border-bottom:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;gap:8px}
@@ -539,6 +540,8 @@ const colorModeLabel = () => { const b = $('colorMode'); b.classList.toggle('and
 colorModeLabel();
 $('colorMode').onclick = () => { F.cand = !F.cand; colorModeLabel(); shown = 150; renderResults(); };
 $('typeChips').insertAdjacentHTML('afterbegin', '<button class="chip favc" id="favChip" title="★を付けたカードだけ出します。色と合わせると、その色のよく使うカードになります">★よく使う</button>');
+$('favChip').insertAdjacentHTML('afterend', '<button class="chip" id="autoChip" title="対戦卓が効果を自動で処理するカードだけ出します">自動</button>');
+$('autoChip').onclick = () => { F.auto = !F.auto; $('autoChip').classList.toggle('on', F.auto); shown = 150; renderResults(); };
 $('favChip').onclick = () => { F.fav = !F.fav; $('favChip').classList.toggle('on', F.fav); shown = 150; renderResults(); };
 
 const allSets = [...new Set(CARDS.flatMap(c => c.s))];
@@ -549,6 +552,7 @@ function filtered() {
   let r = CARDS.filter(c =>
     (!F.colors.size || (F.cand ? [...F.colors].every(x => cardColors(c).includes(x)) : cardColors(c).some(x => F.colors.has(x)))) &&
     (!F.fav || favs.has(c.id)) &&
+    (!F.auto || autoOf(c.id)) &&
     (!F.types.size || F.types.has(c.t)) &&
     (F.cmin == null || total(c) >= F.cmin) &&
     (F.cmax == null || (total(c) >= 0 && total(c) <= F.cmax)) &&
@@ -561,11 +565,13 @@ function filtered() {
   else r.sort((a, b) => nameHit(a) - nameHit(b) || byNo(a, b));
   return r;
 }
+// 卓が自動で処理するカードの説明（battle.js の window.GW_AUTO。読み込み前は ''）
+const autoOf = id => (window.GW_AUTO && window.GW_AUTO(id)) || '';
 function rowHtml(c, n, deckMode) {
   const meta = [c.no.join('/'), costStr(c), c.st ? `[${c.st.join('][')}]` : '', (c.x || [])[0] || ''].filter(Boolean).join('　');
   return `<div class="crow" data-id="${esc(c.id)}">
     <div class="bar" style="background:var(--c-${c.c})"></div>
-    <div class="nm"><span class="tbadge">${esc(TYPE_NAME[c.t] || c.t)}</span>${c.t === 'U' && c.m ? `<span class="note">${esc(c.m)}　</span>` : ''}${esc(c.n)}</div>
+    <div class="nm"><span class="tbadge">${esc(TYPE_NAME[c.t] || c.t)}</span>${c.t === 'U' && c.m ? `<span class="note">${esc(c.m)}　</span>` : ''}${esc(c.n)}${autoOf(c.id) ? `<span class="abadge" title="卓が自動で処理：${esc(autoOf(c.id))}">自動</span>` : ''}</div>
     <div class="act"><button class="fav${favs.has(c.id) ? ' on' : ''}" data-fav title="${favs.has(c.id) ? 'よく使うから外す' : 'よく使うに登録'}">${favs.has(c.id) ? '★' : '☆'}</button>${n || deckMode ? `<button class="pc" data-d="-1">−</button><span class="have">${n || ''}</span>` : ''}<button data-d="1" ${deckMode ? 'class="pc"' : ''}>＋</button></div>
     <div class="meta">${esc(meta)}</div>
   </div>`;
@@ -840,6 +846,7 @@ function openSheet(id) {
       <div class="sub">${esc(TYPE_NAME[c.t] || c.t)}　<span class="dot" style="background:var(--c-${c.c})"></span>${esc(c.c)}　${c.k && c.k[0] != null ? '指定' + (c.d ? `${c.c}${c.k[0]}・${c.d[0]}${c.d[1]}` : c.k[0]) + '・合計' + c.k[1] + '・コスト' + c.k[2] : ''}　${esc(c.r)}</div>
       ${BASIC_LIKE.has(c.id) ? `<div class="sub" style="color:var(--ok)">デッキ構築では基本Gとして数える（何枚でも・特殊Gの6枚に入れない。カードの文面より）</div>` : ''}
       ${OWN_LIMIT.has(c.id) ? `<div class="sub" style="color:var(--ok)">デッキに${OWN_LIMIT.get(c.id) === Infinity ? '何枚でも入れられる' : OWN_LIMIT.get(c.id) + '枚まで'}（カードの文面より）</div>` : ''}
+      ${autoOf(c.id) ? `<div class="sub" style="color:#8ff0c0"><span class="abadge" style="margin:0 6px 0 0">自動</span>対戦卓が自動で処理（${esc(autoOf(c.id))}）</div>` : ''}
       ${c.tr ? `<div class="sub">特徴：${esc(c.tr.join(' '))}</div>` : ''}
       <div class="txt">${(c.x || []).map(t => `<p>${fmtText(t)}</p>`).join('') || '<p class="note">（テキストなし）</p>'}${alt}</div>
       ${c.st ? `<div>${esc((c.tg || []).join(' '))}　<b>[${esc(c.st.join(']['))}]</b></div>` : ''}
@@ -974,6 +981,6 @@ if (!CARDS.length) document.body.innerHTML = '<p style="padding:20px">cards.js �
 else { renderAll(); if (window._bdScroll) $('results').scrollTop = window._bdScroll; Images.init().then(() => renderAll(true)); }
 </script>
 <script src="lib/peerjs.min.js"></script>
-<script src="battle.js?v=20261216y"></script>
+<script src="battle.js?v=20261217a"></script>
 </body>
 </html>

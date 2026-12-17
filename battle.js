@@ -2422,6 +2422,18 @@ renderLobby();
     if (saved && saved.code === r.code) createRoom(saved);
   } else { $('bCode').value = r.code; joinRoom(r.role === 'spect' ? 'spect' : 'player'); }
 })();
+// デッキ構築に「自動」の印を出す用：そのカードを卓が自動で処理する内容（なければ ''）。AUTO_FX・FX_RULES・ディアナ帰還・司令部の移送を見る（2026-12-17）
+window.GW_AUTO = id => {
+  if (AUTO_FX[id]) return '自動解決：' + AUTO_FX[id].d;
+  if (id === DIANA_ID) return '場のカードのメニューから一発で使える（G1枚ロール→捨て山の上1枚を廃棄→本国1回復）';
+  if (id === HQ_ID) return '場に出ると捨て山を全部そのままの順で本国の下へ。場にある間「ダメージ→除外」ボタン';
+  const fx = fxOf(id), out = [];
+  if (fx.gpCoin) out.push('国力をコインの数+1で自動で数える');
+  if (fx.tame) out.push('「貯める」ボタンで手札を本国の下へ＋コイン');
+  if (fx.trBoost) out.push('セットしたユニットに +X/+X/+X を自動で足す');
+  return out.join('、');
+};
+if (window.renderAll) window.renderAll(true);   // デッキ構築の画面は battle.js より先に描かれるので、印を出すため描き直す
 window.GWB = B; // 調べ物用
 if (LOCAL) window.GWT = { playFrom, takeFromHand, draw, render, act, castFromHand, savePriv, playFromDeck, cname, vbBlock, vbLabel, mySeat, vs: () => VS, priv: () => B.priv, turnBanner, resetTb: () => { turnSeen = "x"; } };   // 試験モードだけ：画面確認の道具から操作する用
 window.addEventListener('gw-images', () => { if (B.S) render(); });   // みんなの画像が届いたら描き直す
