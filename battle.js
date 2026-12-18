@@ -25,7 +25,7 @@ const HAND0 = 6;              // 最初の手札
 const MOVE_TO = ['deploy', 'space', 'earth', 'ring', 'G', 'hangar', 'junk', 'discard', 'removed'];
 // 前の版で作った盤面（リング・コマンド・ハンガーがない）を開き直した時のために、足りない置き場を足す
 const fillZones = S => S && S.seats.forEach(s => { for (const k in ZONES) if (!s.z[k]) s.z[k] = []; });
-// ヴァリアブル：手札・ハンガーから、自軍配備フェイズに配備エリアへリロール状態・逆向きで出し、そのカードの色の特殊Gとして扱う（Gのプレイ扱い）。c.vb
+// ヴァリアブル：手札・ハンガーから、自軍配備フェイズにG置き場へリロール状態・逆向きで出し（ルール文は配備エリアだが、卓ではG置き場に置く。ナツキ 12/18）、そのカードの色の特殊Gとして扱う（Gのプレイ扱い）。c.vb
 // ヴァリアブルで出した時の国力：逆側の文面（vx）から読んだ vgp。逆側に国力の文面がない物（慈愛の眼差し）は null、
 // 効果で決まる物（乱世に生きる漢たち・裁きを下すもの）は '?'。逆側の文面が無いデータは昔どおりカードの色で1
 const vbGp = x => !x ? '?' : x.vgp ? x.vgp : x.vx ? ((x.vx || []).join('').includes('国力') ? '?' : null) : [x.c, 1, ''];
@@ -41,7 +41,7 @@ function vbBlock(x, src) {
   if (need != null) { const pw = myPow(), have = pw ? Object.values(pw.pow).reduce((a, b) => a + b, 0) : 0; if (have < need) return `国力${need}が要ります（今${have}）`; }
   return null;
 }
-const vbLabel = (x, src) => { const why = vbBlock(x, src); return `ヴァリアブル(${variN(x)})：${why ? `出せません（${why}）` : `配備エリアへ逆向き・リロール状態で出す（特殊G・国力${vbCol(x)}・Gのプレイ）`}`; };
+const vbLabel = (x, src) => { const why = vbBlock(x, src); return `ヴァリアブル(${variN(x)})：${why ? `出せません（${why}）` : `G置き場へ逆向き・リロール状態で出す（特殊G・国力${vbCol(x)}・Gのプレイ）`}`; };
 function vbTry(x, src, go) { const why = vbBlock(x, src); if (why) { toast(`『${x.n}』のヴァリアブルは今は使えません：${why}`); return; } go(); }
 const variN = x => { const m = x && (x.x || []).join(' ').match(/ヴァリアブル\s*[（(](\d+|X)[)）]/); return m ? m[1] : null; };
 const emptyZones = () => Object.fromEntries(Object.keys(ZONES).map(k => [k, []]));
@@ -337,8 +337,9 @@ function apply(a, who) {
       seatObj.sl = typeof a.sl === 'string' && /^SLV\|[\w-]{1,60}$/.test(a.sl) ? a.sl : null; seatObj.dt = Math.max(0, a.dt | 0) || null; log(`${nm}が準備しました`, 'sys'); return;
     case 'enter': {   // 手札・本国から場へ
       const tz = S.seats[a.seat ?? who.seat]?.z[a.zone]; if (!tz) return;
-      const cards = a.cards.map(c => ({ u: c.u, id: c.id, o: who.seat, r: false, f: !!a.f && !PILES.includes(a.zone), s: [], ...(a.vb && a.zone === 'deploy' ? { vb: true } : {}) }));
-      if (a.vb && a.zone === 'deploy') { log(`${nm}が${a.src === 'hand' ? '手札' : '本国'}の『${cname(cards[0])}』をヴァリアブルで配備エリアへ（逆向き・特殊G：国力${vbCol(BY_ID.get(cards[0].id))}、Gのプレイとして）`); tz.push(...cards); return; }
+      const vbz = a.vb && ['G', 'deploy'].includes(a.zone);   // 前の版は deploy を送ってくるので、どちらでもG置き場へ
+      const cards = a.cards.map(c => ({ u: c.u, id: c.id, o: who.seat, r: false, f: !!a.f && !PILES.includes(a.zone), s: [], ...(vbz ? { vb: true } : {}) }));
+      if (vbz) { log(`${nm}が${a.src === 'hand' ? '手札' : '本国'}の『${cname(cards[0])}』をヴァリアブルでG置き場へ（逆向き・特殊G：国力${vbCol(BY_ID.get(cards[0].id))}、Gのプレイとして）`); S.seats[a.seat ?? who.seat].z.G.push(...cards); return; }
       let onto = null;
       if (a.onto) { const t = findCard(S, a.onto); if (t && !t.c.coin) { onto = t.c; putOnto(t, cards); } else tz.push(...cards); }
       else tz.push(...cards);
@@ -540,14 +541,14 @@ function apply(a, who) {
     }
     case 'roll': { const f = findCard(S, a.u); if (!f || f.c.coin) return; f.c.r = !f.c.r; log(`${nm}が『${cname(f.c)}』を${f.c.r ? 'ロール' : 'リロール'}`); return; }
     case 'transform': { const f = findCard(S, a.u); if (!f) return; const x = BY_ID.get(f.c.id); if (!x || !x.alt) return; f.c.v = !f.c.v; log(`${nm}が『${cname(f.c)}』を${f.c.v ? `変形（${x.alt.name || '変形形態'}）` : '元の形態に戻す'}`); return; }
-    case 'vari': {   // ヴァリアブル：配備エリアへ逆向き・リロール状態で出して特殊G扱いに（もう一度で普通に戻す）
+    case 'vari': {   // ヴァリアブル：G置き場へ逆向き・リロール状態で出して特殊G扱いに（もう一度で普通に戻す）
       const f = findCard(S, a.u); if (!f || f.c.coin || f.parent || f.c.f) return;
       const x = BY_ID.get(f.c.id); if (!x) return;
       if (f.c.vb) { f.c.vb = false; log(`${nm}が『${x.n}』のヴァリアブルをやめました（普通の向きに）`); return; }
       f.arr.splice(f.i, 1);
       Object.assign(f.c, { vb: true, r: false, v: false });
-      S.seats[f.c.o].z.deploy.push(f.c);
-      log(`${nm}が${ZONES[f.zone]}の『${x.n}』をヴァリアブルで配備エリアへ（逆向き・特殊G：国力${vbCol(x)}、Gのプレイとして）`);
+      S.seats[f.c.o].z.G.push(f.c);
+      log(`${nm}が${ZONES[f.zone]}の『${x.n}』をヴァリアブルでG置き場へ（逆向き・特殊G：国力${vbCol(x)}、Gのプレイとして）`);
       return;
     }
     case 'flip': { const f = findCard(S, a.u); if (!f) return; f.c.f = !f.c.f; log(`${nm}が『${cname(f.c)}』を${f.c.f ? '裏' : '表'}向きに`); return; }
@@ -1242,7 +1243,7 @@ const AUTO_FX = {
   'C-22|黒い覇道': { k: 'destroy', d: 'Gとユニット以外のカード1枚を選んで破壊（持ち主のジャンクヤードへ）' },
   'C-73|ブリーフィング': { k: 'brief', d: '本国の上3枚を表にし、相手が選んだ2枚を手札へ（残りは本国の上）' },
   'C-7|密約': { k: 'draw2', d: 'プレイヤー1人がカード2枚を引く' },
-  'C-8|サラサ再臨': { k: 'sarasa', d: '本国の上5枚から1枚を手札へ、残りは好きな順で本国の下へ' },
+  'C-8|サラサ再臨': { k: 'sarasa', n: 5, d: '本国の上5枚から1枚を手札へ、残りは好きな順で本国の下へ' },
   'C-2|宝物没収': { k: 'pdraw2', d: '捨て山の上のカード2枚を引く' },
   // 2026-12-16 追加の4枚
   'C-9|中東国の支援': { k: 'draw', n: 2, d: 'カード2枚を引く' },
@@ -1285,7 +1286,7 @@ function gPower(seat) {
   const z = VS.seats[seat].z;
   // Gにセットしたキャラクター（バードマン CH-G43：国力を発生する記載以外が無効＝茶1を出す。ナツキ 12/17）も1枚のGとして数える
   const gSet = z.G.flatMap(g => (g.s || []).filter(x => { const k = !x.f && x.id && BY_ID.get(x.id); return !!k && k.t === 'CH' && !k.gp && gpOf(k); }));
-  for (const c of [...z.G, ...gSet, ...(z.deploy || []).filter(c => c.vb)]) {   // ヴァリアブルで出したカードも、その色の特殊Gとして数える
+  for (const c of [...z.G, ...gSet, ...(z.deploy || []).filter(c => c.vb)]) {   // ヴァリアブルで出したカードも、その色の特殊Gとして数える（配備エリアの分は前の版の盤面用）
     if (c.coin) continue;
     const x = !c.f && c.id && BY_ID.get(c.id), gp = x && (c.vb ? vbGp(x) : gpOf(x));
     if (c.vb && x && gp === null) continue;   // 逆側に国力の文面がない（国力は出さない）
@@ -1325,8 +1326,8 @@ function gSummary(seat) {
     return `<span class="gchip${p ? '' : ' zero'}" style="--cc:var(--c-${c})" title="${c}：国力${p}（${cnt[c]}枚${roll[c] ? `、ロール${roll[c]}` : ''}${fx[c] ? `、うち貯めGで+${fx[c]}` : ''}）">${c}${p}${more}${tm}${r}</span>`;
   }).join('') + (unk ? `<span class="gchip unk" title="出す国力がデータで分からないG（裏向き・効果で決まる物など）。人が判断してください">？${unk}</span>` : '');
   const tog = arr.length ? `<span class="gtog" data-gtog="${seat}">${gOpen.has(seat) ? '束ねる' : '広げる'}</span>` : '';
-  const nv = (VS.seats[seat].z.deploy || []).filter(c => c.vb).length;
-  return `<div class="zl gsum" title="今発生している国力 ${total}${nv ? `（配備エリアのヴァリアブル${nv}枚を含む）` : ''}">G<b>${arr.length ? arr.length + '枚' : ''}${nv ? `<small title="配備エリアにヴァリアブルで出したカード">+V${nv}</small>` : ''}</b>${chips}${vpBadge(seat)}${tog}</div>`;
+  const nv = [...arr, ...(VS.seats[seat].z.deploy || [])].filter(c => c.vb).length;
+  return `<div class="zl gsum" title="今発生している国力 ${total}${nv ? `（ヴァリアブル${nv}枚を含む）` : ''}">G<b>${arr.length ? arr.length + '枚' : ''}${nv ? `<small title="ヴァリアブルで出したカード（G置き場の枚数に含む）"> うちV${nv}</small>` : ''}</b>${chips}${vpBadge(seat)}${tog}</div>`;
 }
 function gZoneHtml(seat) {
   const arr = VS.seats[seat].z.G;
@@ -1350,7 +1351,7 @@ function gZoneHtml(seat) {
 // 束ねている時の特殊G・裏向きなど：細い札にする（ロールは横にせず暗くして「ロール」と書く）
 function gSlim(c) {
   if (c.coin) return slot(c, 'pub');
-  const x = !c.f && c.id && BY_ID.get(c.id), col = x ? (gpOf(x) ? gpOf(x)[0] : x.c) : null;
+  const x = !c.f && c.id && BY_ID.get(c.id), col = x ? (c.vb ? (vbCol(x).length === 1 && /[白青緑黒赤茶紫]/.test(vbCol(x)) ? vbCol(x) : null) : gpOf(x) ? gpOf(x)[0] : x.c) : null;
   const subs = (c.s || []).length ? `<span class="gss">+${c.s.length}</span>` : '';
   const tame = x && fxOf(c.id).gpCoin ? `<span class="gtame" title="貯めG：コイン${coinCount(c)}個 → ${x.gp ? x.gp[0] : x.c}国力${coinCount(c) + 1}">●${coinCount(c)}<b>${coinCount(c) + 1}</b></span>` : '';
   return `<div class="gb gsl${c.r ? ' allr' : ''}" draggable="${isPlayer()}" data-src="pub" data-u="${esc(c.u)}" ${x ? `data-cid="${esc(c.id)}"` : ''} style="--cc:${col ? `var(--c-${col})` : '#2b3550'}" title="${esc(x ? x.n : '裏向きのカード')}">
@@ -1823,7 +1824,7 @@ function handMenu(u, x, y, title, first) {
   menu(x, y, title || cname(c), [
     ...first ? [...first, '-'] : [],
     ...isCmd ? [[castLabel(x0), () => castFromHand(u)], '-'] : [],
-    ...variN(x0) ? [[vbLabel(x0, 'hand'), () => vbTry(x0, 'hand', () => playFromHand(u, 'deploy', { vb: true }))], '-'] : [],
+    ...variN(x0) ? [[vbLabel(x0, 'hand'), () => vbTry(x0, 'hand', () => playFromHand(u, 'G', { vb: true }))], '-'] : [],
     ...['deploy', 'G', 'space', 'earth', 'hangar'].map(z => [`${ZONES[z]}へ出す`, () => playFromHand(u, z)]),
     ...x0 && x0.t === 'U' ? [['換装：場の自軍ユニットと入れ替える…', () => startSwap(u)]] : [],
     ['裏向きで配備エリアへ', () => playFromHand(u, 'deploy', { f: true })],
