@@ -93,8 +93,12 @@ function tokTemplates(x, src) {
     const tr = rest.match(/「特徴[:：]([^」]*)」/); if (tr) { d.tr = tr[1].split(/[、,]/); rest = rest.replace(tr[0], ''); }
     const q = [...rest.matchAll(/「([^」]*)」/g)].map(y => y[1]);
     if (d.t === 'CH' && !tr) d.tr = q; else if (q.length) d.x = [q.map(y => `「${y}」`).join('')];
-    const pre = (m[1] || '').replace(/^(以後|敵軍配備エリアに|このカードの部隊に|部隊に)/, '');
-    d.n = /コイン$/.test(pre) ? pre : d.nm ? d.nm + 'コイン' : (src || 'トークン') + 'のコイン';
+    // 呼び名：{…} の直前が「〇〇コイン」ならそれ。違えば同じ文の中で {…} より前に最後に出た「〇〇コイン」（「ザクIIコインは、以後{UNIT…}」の形）
+    const cut = v => v.replace(/^.*[にをはがで]/, '');
+    const pre = cut(m[1] || '');
+    const at = m.index + m[1].length, sent = t.slice(t.lastIndexOf('。', at) + 1, at);
+    const prev = [...sent.matchAll(/([^\s、。「」”"{}｛｝:：（）()]{1,24}?コイン)(?!が上に)/g)].map(y => cut(y[1])).filter(y => !/^(その|この)?コイン$|\//.test(y)).pop();   // 「そのコイン」や「+1/+1/+1コイン」は呼び名にしない
+    d.n = /.コイン$/.test(pre) ? pre : prev || (d.nm ? d.nm + 'コイン' : (src || 'トークン') + 'のコイン');
     out.push(d);
   }
   return out;
