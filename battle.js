@@ -879,6 +879,54 @@ function turnBanner(S) {
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 2600);
   turnSE(kind);
+  turnShownAt = Date.now();
+}
+// フェイズ開始の帯（2026-12-23）：フェイズが変わるたび、ターン開始の帯より細く短い帯が横から抜ける。
+// ターンが変わった時は、ターン開始の帯が抜けてから最初のフェイズの帯を出す。手番の人は金、相手の時は赤（右から）、観戦は青
+const PH_EN = ['REROLL PHASE', 'DRAW PHASE', 'DEPLOY PHASE', 'ATTACK STEP', 'DEFENSE STEP', 'DAMAGE STEP', 'RETURN STEP', 'TURN END'];
+let phaseSeen, turnShownAt = 0, phaseTimer = null;
+function phaseBanner(S) {
+  const key = S && S.active != null && S.turn > 0 && S.phase != null ? `${S.game}:${S.turn}:${S.active}:${S.phase}` : null;
+  if (key === phaseSeen) return;
+  const first = phaseSeen === undefined; phaseSeen = key;
+  if (!key || first) return;
+  const ph = S.phase, act = S.active, who = esc(S.seats[act]?.name || `席${act + 1}`);
+  const kind = !isPlayer() ? 'spec' : act === mySeat() ? 'mine' : 'opp';
+  const tag = ph >= 3 && ph <= 6 ? 'BATTLE PHASE' : `TURN ${S.turn}`;
+  const sub = `第${S.turn}ターン　${kind === 'mine' ? 'あなた' : who}の${PHASES[ph]}`;
+  const html = `<div class="pbband"><div class="pbin"><i class="pbtag">${tag}</i><b>${PH_EN[ph] || ''}</b><span>${sub}</span></div></div>`;
+  clearTimeout(phaseTimer);
+  const wait = Math.max(0, turnShownAt + 2350 - Date.now());   // ターン開始の帯が出ている間は待つ
+  const show = () => {
+    if (phaseSeen !== key) return;   // 待っている間に次のフェイズへ進んだ
+    document.querySelectorAll('.pbanner').forEach(x => x.remove());
+    const el = document.createElement('div');
+    el.className = `pbanner ${kind}`; el.innerHTML = html;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1700);
+    phaseSE(kind);
+  };
+  if (wait) phaseTimer = setTimeout(show, wait); else show();
+}
+function phaseSE(kind) {
+  if (!seOn()) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const ac = audioCtx, t0 = ac.currentTime + .02;
+    // 短い「シュッ」と1音
+    const len = Math.floor(ac.sampleRate * .22), buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) { const t = i / len; d[i] = (Math.random() * 2 - 1) * Math.sin(Math.PI * t); }
+    const src = ac.createBufferSource(); src.buffer = buf;
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(900, t0); bp.frequency.exponentialRampToValueAtTime(2600, t0 + .2);
+    const g = ac.createGain(); g.gain.value = .18;
+    src.connect(bp).connect(g).connect(ac.destination); src.start(t0);
+    const o = ac.createOscillator(), og = ac.createGain();
+    o.type = 'triangle'; o.frequency.value = kind === 'opp' ? 440 : kind === 'spec' ? 660 : 880;
+    const ts = t0 + .1;
+    og.gain.setValueAtTime(.0001, ts); og.gain.exponentialRampToValueAtTime(.12, ts + .01); og.gain.exponentialRampToValueAtTime(.0001, ts + .25);
+    o.connect(og).connect(ac.destination); o.start(ts); o.stop(ts + .27);
+  } catch (e) {}
 }
 function turnSE(kind) {
   if (!seOn()) return;
@@ -1484,6 +1532,7 @@ function render() {
   regTokens(B.S);
   VS = B.role === 'host' ? viewFor(0) : B.S;
   turnBanner(VS);
+  phaseBanner(VS);
   const me = mySeat(), op = 1 - me, S = VS;
   const st = root.querySelector('.blog')?.scrollTop, atBottom = (() => { const l = root.querySelector('.blog'); return !l || l.scrollTop + l.clientHeight >= l.scrollHeight - 4; })();
   const chatVal = $('bChatIn')?.value || '', chatFocus = document.activeElement?.id === 'bChatIn';
@@ -2598,6 +2647,6 @@ window.GW_AUTO = id => {
 };
 if (window.renderAll) window.renderAll(true);   // デッキ構築の画面は battle.js より先に描かれるので、印を出すため描き直す
 window.GWB = B; // 調べ物用
-if (LOCAL) window.GWT = { playFrom, takeFromHand, draw, render, act, castFromHand, savePriv, playFromDeck, cname, vbBlock, vbLabel, mySeat, vs: () => VS, priv: () => B.priv, turnBanner, resetTb: () => { turnSeen = "x"; } };   // 試験モードだけ：画面確認の道具から操作する用
+if (LOCAL) window.GWT = { playFrom, takeFromHand, draw, render, act, castFromHand, savePriv, playFromDeck, cname, vbBlock, vbLabel, mySeat, vs: () => VS, priv: () => B.priv, turnBanner, phaseBanner, resetTb: () => { turnSeen = "x"; phaseSeen = "x"; } };   // 試験モードだけ：画面確認の道具から操作する用
 window.addEventListener('gw-images', () => { if (B.S) render(); });   // みんなの画像が届いたら描き直す
 })();

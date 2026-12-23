@@ -540,6 +540,26 @@ body:has(#battle.on) #toast{bottom:auto;top:56px}
 @keyframes tbBandR{0%{transform:translateX(110%) skewX(12deg)}18%{transform:translateX(0) skewX(12deg)}78%{transform:translateX(0) skewX(12deg)}100%{transform:translateX(-110%) skewX(12deg)}}
 @keyframes tbTextR{0%{transform:translateX(40vw) skewX(-12deg);opacity:0}22%{transform:translateX(0) skewX(-12deg);opacity:1}74%{transform:translateX(-2vw) skewX(-12deg);opacity:1}100%{transform:translateX(-60vw) skewX(-12deg);opacity:0}}
 @media (prefers-reduced-motion:reduce){.tbband,.tbin{animation:tbDim 2.4s ease forwards}}
+/* ===== フェイズ開始の帯（2026-12-23）：ターン開始の帯より細く短く、画面は暗くしない ===== */
+.pbanner{position:fixed;left:0;right:0;top:34%;z-index:8990;pointer-events:none;overflow:hidden;--tc:#ffcf5a;--tc2:#fff3c8}
+.pbanner.opp{--tc:#ff6a6a;--tc2:#ffd6d6}
+.pbanner.spec{--tc:#7fc8ff;--tc2:#e2f2ff}
+.pbband{position:relative;margin:0 auto;width:70%;height:72px;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(90deg,transparent 0,#000b 15%,#000c 50%,#000b 85%,transparent 100%);
+  border-top:1px solid var(--tc);border-bottom:1px solid var(--tc);box-shadow:0 0 18px color-mix(in srgb,var(--tc) 40%,transparent);
+  animation:pbBand 1.6s cubic-bezier(.2,.8,.2,1) forwards}
+.pbin{display:flex;flex-direction:column;align-items:center;gap:1px;animation:pbText 1.6s cubic-bezier(.2,.8,.2,1) forwards}
+.pbin .pbtag{font-style:normal;font-family:"Chakra Petch",sans-serif;font-weight:700;font-size:11px;letter-spacing:.4em;color:var(--tc)}
+.pbin b{font-family:"Chakra Petch",sans-serif;font-weight:700;font-style:italic;font-size:clamp(26px,3.6vw,40px);line-height:1;letter-spacing:.08em;color:var(--tc2);
+  text-shadow:0 0 10px var(--tc),0 0 2px #000,2px 2px 0 #0009;white-space:nowrap}
+.pbin span{font-family:"M PLUS 1",sans-serif;font-size:13px;color:#fff;letter-spacing:.1em}
+.pbanner.opp .pbband{animation-name:pbBandR}
+.pbanner.opp .pbin{animation-name:pbTextR}
+@keyframes pbBand{0%{transform:translateX(-120vw) skewX(-12deg)}16%{transform:translateX(0) skewX(-12deg)}80%{transform:translateX(0) skewX(-12deg);opacity:1}100%{transform:translateX(120vw) skewX(-12deg);opacity:.6}}
+@keyframes pbText{0%{transform:translateX(-30vw) skewX(12deg);opacity:0}20%{transform:translateX(0) skewX(12deg);opacity:1}76%{transform:translateX(1.5vw) skewX(12deg);opacity:1}100%{transform:translateX(50vw) skewX(12deg);opacity:0}}
+@keyframes pbBandR{0%{transform:translateX(120vw) skewX(12deg)}16%{transform:translateX(0) skewX(12deg)}80%{transform:translateX(0) skewX(12deg);opacity:1}100%{transform:translateX(-120vw) skewX(12deg);opacity:.6}}
+@keyframes pbTextR{0%{transform:translateX(30vw) skewX(-12deg);opacity:0}20%{transform:translateX(0) skewX(-12deg);opacity:1}76%{transform:translateX(-1.5vw) skewX(-12deg);opacity:1}100%{transform:translateX(-50vw) skewX(-12deg);opacity:0}}
+@media (prefers-reduced-motion:reduce){.pbband,.pbin{animation:tbDim 1.6s ease forwards}}
 /* 換装の相手選び（2026-11-21） */
 #battle.swapping .slot.swapok{cursor:crosshair;outline:3px solid #4fd1ff;outline-offset:2px;border-radius:6px;animation:swapGlow 1s ease-in-out infinite alternate}
 #battle.swapping .slot.swapsrc .mc{outline:3px solid #ffd34f;outline-offset:2px;border-radius:6px}
