@@ -22,6 +22,7 @@ const PILES = ['junk', 'discard', 'removed'];
 const SECRET = ['discard'];   // 中身が誰にも見えない置き場（捨て山は非公開。枚数だけ見える）
 const PHASES = ['リロールフェイズ', 'ドローフェイズ', '配備フェイズ', '攻撃ステップ', '防御ステップ', 'ダメージ判定ステップ', '帰還ステップ', 'ターンエンド'];
 const HAND0 = 6;              // 最初の手札
+const HAND_MAX = 6;           // 手札の上限（ターン終了時に攻撃側が超えた分を廃棄。Wiki「ターン終了時」：通常6枚）
 const MOVE_TO = ['deploy', 'space', 'earth', 'ring', 'G', 'hangar', 'junk', 'discard', 'removed'];
 // 前の版で作った盤面（リング・コマンド・ハンガーがない）を開き直した時のために、足りない置き場を足す
 const fillZones = S => S && S.seats.forEach(s => { for (const k in ZONES) if (!s.z[k]) s.z[k] = []; });
@@ -284,6 +285,12 @@ function endTurnNow(S) {
     if (canReach(si)) { sendFx(si, { t: 'odai', n, src: '御大将' }); log(`『御大将』の効果（ターン終了時）：${st.name || `席${si + 1}`}が手札・自軍ハンガーのカード${n}枚までを選んで廃棄します`, 'phase'); }
     else log(`『御大将』の効果（ターン終了時）：${st.name || `席${si + 1}`}は手札・自軍ハンガーのカード${n}枚までを廃棄してください（いないので手で）`, 'phase');
   });
+  { const as = S.active, ast = S.seats[as], ex = (ast.hn | 0) - HAND_MAX;   // 手札の調整（12/25）：攻撃側の手札が上限を超えていたら、超えた分を選んで廃棄
+    if (ex > 0) {
+      const anm = ast.name || `席${as + 1}`;
+      if (canReach(as)) { sendFx(as, { t: 'hlimit', n: ex }); log(`手札の調整：${anm}の手札が${ast.hn}枚なので、${ex}枚を選んで廃棄します（上限${HAND_MAX}枚）`, 'phase'); }
+      else log(`手札の調整：${anm}の手札が${ast.hn}枚です。${ex}枚を廃棄してください（いないので手で）`, 'phase');
+    } }
   returnStep(S, 'ターンエンド');   // 手で戻し忘れた物も、ターンエンドで同じように配備エリアへロールで戻す
   clearTm(S);
   S.endAsk = null; S.sent = null;
@@ -326,14 +333,82 @@ function playedIn(S, seat, cards, nm) {
 function log(msg, cls = '') { const S = B.S; S.log.push({ m: msg, c: cls }); if (S.log.length > 300) S.log.splice(0, S.log.length - 300); }
 const zoneLabel = (seat, z) => (B.S.seats[seat].name || `席${seat + 1}`) + 'の' + ZONES[z];
 
+// ── ひとつ戻す（12/25）：管理役は「操作の前の盤面」を B.hist に覚える（最大30）。直前の操作が自分の物なら戻せる。
+// 本国・手札は各自のブラウザの B.myUndo（操作の前の B.priv）を、管理役の「undone」で戻す。
+// 相手の手札・本国にも触った操作（相手へ gain/fx を送った）は戻せない。戻せない種類の操作（準備・投了・リセットなど）が入ると履歴は消える
+const NO_UNDO = new Set(['counts', 'chat', 'ready', 'start', 'mull', 'keep', 'newGame', 'undo', 'concede', 'dpeek', 'show']);
+const PASS_UNDO = new Set(['counts', 'chat', 'dpeek', 'show']);   // 履歴を消さない（盤面にほとんど関わらない）操作
+const clone = o => JSON.parse(JSON.stringify(o));
+B.hist = [];
 function apply(a, who) {
+  if (!a || typeof a !== 'object') return;
+  if (a.t === 'undo') { if (who.seat == null) return '観戦者は操作できません'; B.rec.push({ t: Date.now(), seat: who.seat, name: who.name, a: { t: 'undo' } }); const e = doUndo(who); setUd(); return e; }
+  const S0 = B.S, can = who.seat != null && !NO_UNDO.has(a.t) && !a.nu;
+  let snap = null;
+  if (can) { const lg = S0.log; S0.log = []; snap = clone(S0); S0.log = lg; }
+  const last = S0.log[S0.log.length - 1];
+  B.cur = { seat: who.seat, side: false };
+  let err;
+  try { err = apply0(a, who); } finally { var side = B.cur.side; B.cur = null; }
+  if (!err && B.S === S0) {
+    if (can) {
+      const L = S0.log[S0.log.length - 1];
+      B.hist.push({ seat: who.seat, aid: a.aid || null, S: snap, side, game: S0.game, m: L && L !== last ? L.m : '操作' });
+      if (B.hist.length > 30) B.hist.shift();
+    } else if (!PASS_UNDO.has(a.t)) B.hist = [];
+    checkOver(S0);
+  }
+  setUd();
+  return err;
+}
+function setUd() { const t = B.hist[B.hist.length - 1]; B.S.ud = t ? { seat: t.seat, m: String(t.m).slice(0, 80), no: t.side ? 1 : 0 } : null; }
+function doUndo(who) {
+  const top = B.hist[B.hist.length - 1], S = B.S;
+  if (!top) return '戻せる操作がありません';
+  if (top.game !== S.game) { B.hist = []; return '戻せる操作がありません'; }
+  if (top.seat !== who.seat) return `直前の操作は${S.seats[top.seat].name || '相手'}の物なので戻せません`;
+  if (top.side) return '直前の操作は相手の手札・本国にも関わったので戻せません。手で直してください';
+  B.hist.pop();
+  const R = top.S;
+  R.log = S.log; R.spect = S.spect;
+  R.seats.forEach((s, i) => { const c = S.seats[i]; if (!c) return; s.online = c.online; s.name = c.name; if (i !== who.seat) { s.dn = c.dn; s.hn = c.hn; s.dl = c.dl; } });
+  B.S = R;
+  log(`${who.name || '？'}が直前の操作を戻しました（${top.m}）`, 'sys');
+  if (top.aid) sendUndone(who.seat, top.aid);
+}
+function sendUndone(seat, aid) {
+  if (seat === mySeat() && B.role === 'host') setTimeout(() => restoreUndo(aid), 0);
+  else B.conns.filter(x => x.seat === seat).forEach(x => x.conn.send({ k: 'undone', aid }));
+}
+// 自分の本国・手札を、戻した操作の前に
+function restoreUndo(aid) {
+  const L = B.myUndo || [], i = L.findIndex(x => x.aid === aid);
+  if (i < 0 || !B.priv || L[i].p.game !== B.priv.game) return;
+  B.priv = clone(L[i].p); L.splice(i); B.privBase = clone(B.priv); savePriv();
+  if (fxDlg.open && !B.priv.fx) fxDlg.close();
+  if (lookDlg.open && !(B.priv.look || []).length) lookDlg.close();
+  if (B.role === 'host') broadcast(); else { render(); act({ t: 'counts' }); }
+}
+// 勝ち負け（12/25）：本国（見ているカードも含む）が0枚になったら負け。S.over に結果、S.wins に勝ち数（盤面リセットでも残す）
+function checkOver(S) {
+  if (S.over || S.active == null) return;
+  const i = S.seats.findIndex(s => s.name && s.su === 'done' && (s.dn | 0) + (s.dl | 0) === 0);
+  if (i >= 0) setOver(S, i, '本国が0枚になりました');
+}
+function setOver(S, loser, why) {
+  const w = (loser + 1) % S.seats.length, nm = i => S.seats[i].name || `席${i + 1}`;
+  S.wins = S.wins || S.seats.map(() => 0); S.wins[w]++;
+  S.over = { k: rid(), loser, win: w, why };
+  log(`══ ${nm(loser)}が${why === '投了' ? '投了しました' : why}。${nm(w)}の勝ち ══`, 'turn');
+}
+function apply0(a, who) {
   if (a.t !== 'counts') { B.rec.push({ t: Date.now(), seat: who.seat, name: who.name, a: JSON.parse(JSON.stringify(a)) }); if (B.rec.length > 5000) B.rec.shift(); }
   const S = B.S, nm = who.name || '？';
   flatSets(S);
   const seatObj = who.seat != null ? S.seats[who.seat] : null;
   if (a.t === 'chat') { log(`${nm}：${String(a.msg).slice(0, 200)}`, 'chat'); return; }
   if (!seatObj) return '観戦者は操作できません';
-  if (a.dn != null) { seatObj.dn = a.dn; seatObj.hn = a.hn; }
+  if (a.dn != null) { seatObj.dn = a.dn; seatObj.hn = a.hn; seatObj.dl = a.dl | 0; }
   switch (a.t) {
     case 'counts': return;
     case 'note': log(`${nm}が${a.msg}`); return;
@@ -743,12 +818,13 @@ function apply(a, who) {
       return;
     }
     case 'pshuffle': { const z = PILES.includes(a.zone) ? a.zone : 'discard'; shuffle(seatObj.z[z]); if (z === 'discard') seatObj.pk = null; log(`${nm}が${ZONES[z]}を切りました`); return; }
+    case 'concede': if (S.over) return 'もう決着しています'; if (S.active == null) return 'まだ始まっていません'; setOver(S, who.seat, '投了'); return;
     case 'rerollAll': eachCard(seatObj, c => c.r = false); log(`${nm}が自分のカードを全てリロール`); return;
     case 'newGame': {   // 盤面リセット（再戦）：場・手札・本国を全部空にして準備からやり直す。same＝同じデッキで（各自のブラウザが自動で準備し直す）
       if (!S.seats[who.seat].name) return;
       S.game++; S.turn = 0; S.active = null; S.phase = null; S.first = null; S.reveal = null; S.pick = null; S.castN = 0;
       S.seats.forEach(s => { s.z = emptyZones(); s.ready = false; s.dn = 0; s.hn = 0; s.deckName = ''; s.sl = null; s.dt = null; s.su = null; s.mull = 0; s.pk = null; s.sh = null; s.vp = 0; s.odai = 0; });
-      S.endAsk = null; S.sent = null;
+      S.endAsk = null; S.sent = null; S.over = null;
       S.again = a.same ? S.game : null;
       if (B.priv) { B.priv = null; savePriv(); }   // 管理役自身の本国・手札も消す（管理役には盤面の配信が来ないため、ここで）
       if (who.seat !== mySeat()) toast(`${nm}が盤面をリセットしました`);
@@ -767,15 +843,18 @@ function eachCard(seatObj, fn) { Object.values(seatObj.z).forEach(arr => arr.for
 function canReach(seat) { return seat === mySeat() || B.conns.some(x => x.seat === seat); }
 // 自動解決の続きを、効果を動かす席のブラウザへ（本国・手札はその人のブラウザにしかないため）
 function sendFx(seat, m) {
+  if (B.cur && seat !== B.cur.seat) B.cur.side = true;
   if (seat === mySeat() && B.role === 'host') setTimeout(() => handleFx(m), 0);   // apply の途中で act を呼ばないように後回し
   else B.conns.filter(x => x.seat === seat).forEach(x => x.conn.send({ k: 'fx', m }));
 }
 const gainBack = (seat, c) => sendGain(seat, { u: c.u, id: c.id }, 'hand');   // 断られた操作のカードを手札へ返す
 function sendGains(seat, cards, to) {   // 何枚もまとめて（司令部の移送で捨て山を丸ごと など）
+  if (B.cur && seat !== B.cur.seat) B.cur.side = true;
   if (seat === mySeat()) gainMany(cards, to);
   else B.conns.filter(x => x.seat === seat).forEach(x => x.conn.send({ k: 'gains', cards, to }));
 }
 function sendGain(seat, card, to) {
+  if (B.cur && seat !== B.cur.seat) B.cur.side = true;
   if (seat === mySeat()) gain(card, to);
   else B.conns.filter(x => x.seat === seat).forEach(x => x.conn.send({ k: 'gain', card, to }));
 }
@@ -800,7 +879,14 @@ function broadcast() {
 
 // 自分の操作を出す（管理役なら自分で当てる）
 function act(a) {
-  if (B.priv && isPlayer()) { a.dn = B.priv.deck.length; a.hn = B.priv.hand.length; }
+  if (B.priv && isPlayer()) {
+    a.dn = B.priv.deck.length; a.hn = B.priv.hand.length; a.dl = (B.priv.look || []).length;
+    if (!NO_UNDO.has(a.t)) {   // ひとつ戻す用：この操作の前の本国・手札（前の操作の後の形）を覚える
+      const base = B.privBase && B.privBase.game === B.priv.game ? B.privBase : null;
+      if (base) { a.aid = rid(); B.myUndo = (B.myUndo || []).concat({ aid: a.aid, p: base }).slice(-30); } else a.nu = 1;
+    }
+    B.privBase = clone(B.priv);
+  }
   if (B.role === 'host') {
     const err = apply(a, { seat: 0, name: B.name });
     if (err) toast(err);
@@ -818,7 +904,7 @@ function gainMany(cards, to) {
   if (to === 'hand') B.priv.hand.push(...cards);
   else if (to === 'top') B.priv.deck.unshift(...cards);
   else B.priv.deck.push(...cards);
-  savePriv(); render();
+  B.privBase = clone(B.priv); savePriv(); render();
   if (B.role !== 'host') act({ t: 'counts' });
 }
 function gain(card, to) {
@@ -826,7 +912,7 @@ function gain(card, to) {
   if (to === 'hand') B.priv.hand.push(card);
   else if (to === 'top') B.priv.deck.unshift(card);
   else B.priv.deck.push(card);
-  savePriv(); render();
+  B.privBase = clone(B.priv); savePriv(); render();
   if (B.role !== 'host') act({ t: 'counts' });
 }
 function draw(n) {
@@ -838,7 +924,11 @@ function draw(n) {
 }
 // ドローの効果音（2026-11-16）。音のファイルは使わず、ブラウザでその場で作る（カードをめくる「シュッ」）。卓の右上の「音」で消せる
 let audioCtx = null;
-const seOn = () => store.get('se', '1') !== '0';
+const seOn = () => store.get('se', '1') !== '0' && seVol() > 0;
+// 音量（12/25）：0〜100。全部の音を1つの出口（sOut）に通して、そこで大きさを変える
+const seVol = () => { const v = +store.get('vol', '70'); return isFinite(v) ? Math.max(0, Math.min(100, v)) : 70; };
+let sMaster = null;
+function sOut(ac) { if (!sMaster || sMaster.context !== ac) { sMaster = ac.createGain(); sMaster.connect(ac.destination); } sMaster.gain.value = (seVol() / 70) ** 1.5; return sMaster; }
 function drawSE(n) {
   if (!seOn()) return;
   try {
@@ -852,11 +942,11 @@ function drawSE(n) {
       const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = .9;
       bp.frequency.setValueAtTime(1800, t0); bp.frequency.exponentialRampToValueAtTime(5200, t0 + .08);
       const g = ac.createGain(); g.gain.value = .55;
-      src.connect(bp).connect(g).connect(ac.destination); src.start(t0);
+      src.connect(bp).connect(g).connect(sOut(ac)); src.start(t0);
       const o = ac.createOscillator(), og = ac.createGain();   // 最後に「パチッ」と置く音
       o.type = 'triangle'; o.frequency.setValueAtTime(900, t0 + .07); o.frequency.exponentialRampToValueAtTime(300, t0 + .11);
       og.gain.setValueAtTime(.0001, t0 + .07); og.gain.exponentialRampToValueAtTime(.25, t0 + .075); og.gain.exponentialRampToValueAtTime(.0001, t0 + .12);
-      o.connect(og).connect(ac.destination); o.start(t0 + .07); o.stop(t0 + .13);
+      o.connect(og).connect(sOut(ac)); o.start(t0 + .07); o.stop(t0 + .13);
     }
   } catch (e) {}
 }
@@ -920,12 +1010,12 @@ function phaseSE(kind) {
     const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.6;
     bp.frequency.setValueAtTime(900, t0); bp.frequency.exponentialRampToValueAtTime(2600, t0 + .2);
     const g = ac.createGain(); g.gain.value = .18;
-    src.connect(bp).connect(g).connect(ac.destination); src.start(t0);
+    src.connect(bp).connect(g).connect(sOut(ac)); src.start(t0);
     const o = ac.createOscillator(), og = ac.createGain();
     o.type = 'triangle'; o.frequency.value = kind === 'opp' ? 440 : kind === 'spec' ? 660 : 880;
     const ts = t0 + .1;
     og.gain.setValueAtTime(.0001, ts); og.gain.exponentialRampToValueAtTime(.12, ts + .01); og.gain.exponentialRampToValueAtTime(.0001, ts + .25);
-    o.connect(og).connect(ac.destination); o.start(ts); o.stop(ts + .27);
+    o.connect(og).connect(sOut(ac)); o.start(ts); o.stop(ts + .27);
   } catch (e) {}
 }
 function turnSE(kind) {
@@ -940,7 +1030,7 @@ function turnSE(kind) {
     const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.4;
     bp.frequency.setValueAtTime(kind === 'opp' ? 500 : 700, t0); bp.frequency.exponentialRampToValueAtTime(kind === 'opp' ? 1600 : 3200, t0 + .4);
     const g = ac.createGain(); g.gain.value = .35;
-    src.connect(bp).connect(g).connect(ac.destination); src.start(t0);
+    src.connect(bp).connect(g).connect(sOut(ac)); src.start(t0);
     // 音の並び：自分＝明るく上がる3音、相手＝低く下がる2音、観戦＝短い2音
     const notes = kind === 'mine' ? [[523, 0], [659, .09], [784, .18], [1047, .27]] : kind === 'opp' ? [[392, 0], [294, .16]] : [[587, 0], [880, .12]];
     const typ = kind === 'opp' ? 'sawtooth' : 'triangle';
@@ -949,7 +1039,7 @@ function turnSE(kind) {
       o.type = typ; o.frequency.value = f; lp.type = 'lowpass'; lp.frequency.value = kind === 'opp' ? 1400 : 4000;
       const ts = t0 + .12 + dt, dur = i === notes.length - 1 ? .55 : .16;
       og.gain.setValueAtTime(.0001, ts); og.gain.exponentialRampToValueAtTime(kind === 'opp' ? .16 : .2, ts + .015); og.gain.exponentialRampToValueAtTime(.0001, ts + dur);
-      o.connect(lp).connect(og).connect(ac.destination); o.start(ts); o.stop(ts + dur + .02);
+      o.connect(lp).connect(og).connect(sOut(ac)); o.start(ts); o.stop(ts + dur + .02);
     });
   } catch (e) {}
 }
@@ -1105,6 +1195,7 @@ async function joinRoom(role) {
     } else if (d.k === 'gain') gain(d.card, d.to);
     else if (d.k === 'gains') gainMany(d.cards, d.to);
     else if (d.k === 'fx') handleFx(d.m);
+    else if (d.k === 'undone') restoreUndo(d.aid);
     else if (d.k === 'err') toast(d.msg);
   });
   conn.on('close', () => { B.lost = true; render(); });
@@ -1212,6 +1303,32 @@ function forceOf(arr) {
   return { total, unk, lead: us[0].u, note: parts.join('\n＋ ') };
 }
 // 場のカード（ロール中は横向き、セットしたカードは下に名札で）
+// キーワード能力の目印（12/25）：文面の行頭に並ぶ「強襲 速攻」「範囲兵器(2)」などを読み、場のカードの左に小さく出す
+// 効果で得た物・失った物は数えない（文面に書いてある物だけ）
+const KW = [['強襲', '強襲'], ['高機動', '高機'], ['速攻', '速攻'], ['範囲兵器', '範'], ['サイコミュ', 'サ'], ['戦闘配備', '戦配'], ['クイック', 'ク'],
+  ['特殊シールド', '盾'], ['宙間戦闘', '宙'], ['要撃', '要撃'], ['強撃', '強撃'], ['追撃', '追撃'], ['ブースト', 'ブ'], ['サポート', 'サポ'], ['対抗', '対抗']];
+const KW_RE = new RegExp(`^(${KW.map(k => k[0]).join('|')})(?:[(（](\\d+|X)[)）])?$`);
+const KW_ANY = /^[^\s()（）「」『』、。：:]{1,10}(?:[(（][^)）]{0,6}[)）]|〔[^〕]{0,20}〕)?$/;   // 行頭の「キーワードの並び」に入る形
+const kwCache = new Map();
+function kwOf(x) {
+  if (!x) return [];
+  if (kwCache.has(x.id)) return kwCache.get(x.id);
+  const out = [];
+  for (const line of x.x || []) {
+    for (const tk of String(line).trim().split(/[\s　]+/)) {
+      if (!KW_ANY.test(tk)) break;
+      const m = KW_RE.exec(tk); if (!m) continue;
+      const k = KW.find(k => k[0] === m[1]);
+      if (!out.some(o => o.n === m[1])) out.push({ n: m[1], v: m[2] || '', s: k[1] });
+    }
+  }
+  kwCache.set(x.id, out);
+  return out;
+}
+function kwHtml(c, x) {
+  const L = kwOf(x); if (!L.length) return '';
+  return `<div class="kws" title="${esc(L.map(k => k.n + (k.v ? `(${k.v})` : '')).join(' '))}">${L.slice(0, 4).map(k => `<i>${esc(k.s + k.v)}</i>`).join('')}${L.length > 4 ? '<i>…</i>' : ''}</div>`;
+}
 function slot(c, src, lead = false) {
   if (c.coin) return `<div class="slot ctok" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(c.u)}" data-coin="1" title="${esc(c.coin)} ${c.n}枚（カードに落とすと乗せます）"><div class="mc ctk"><span>${esc(c.coin.replace(/コイン$/, '') || 'コイン')}</span><b>×${c.n}</b></div></div>`;
   const known = c.id && BY_ID.get(c.id);
@@ -1227,7 +1344,7 @@ function slot(c, src, lead = false) {
   const v = c.v && !c.f && known && known.alt;
   const tmb = c.tm ? `<div class="tmb" title="${esc(tmTitle(c.tm))}">${esc(tmLabel(c.tm))}</div>` : '';
   const vb = c.vb && !c.f && known;
-  return `<div class="slot${c.r ? ' r' : ''}${v ? ' v' : ''}${vb ? ' vb' : ''}${lead ? ' lead1' : ''}${c.tk ? ' tok' : ''}${now ? ' hst' : ''}" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(c.u)}" ${known ? `data-cid="${esc(c.id)}"` : ''}>${lead ? '<span class="leadtag">先頭</span>' : ''}${c.tk ? '<span class="tktag" title="トークン（場を離れると消えます）">トークン</span>' : ''}${vb ? (col => `<span class="vbtag" style="--cc:var(--c-${/^[白青緑黒赤茶紫]$/.test(col) ? col : '無'})" title="ヴァリアブル：特殊Gとして扱います。逆側の文面：${esc((known.vx || [`${known.c}国力1を発生する`]).join(' '))}">G ${col}</span>`)(vbCol(known)) : ''}${(c.f && known) ? backFace(c.o, '裏') : miniFace(c, c.o)}${coinBadges(c)}${tmb}${ust}${subs ? `<div class="subs">${subs}</div>` : ''}</div>`;
+  return `<div class="slot${c.r ? ' r' : ''}${v ? ' v' : ''}${vb ? ' vb' : ''}${lead ? ' lead1' : ''}${c.tk ? ' tok' : ''}${now ? ' hst' : ''}" draggable="${isPlayer()}" data-src="${src}" data-u="${esc(c.u)}" ${known ? `data-cid="${esc(c.id)}"` : ''}>${lead ? '<span class="leadtag">先頭</span>' : ''}${c.tk ? '<span class="tktag" title="トークン（場を離れると消えます）">トークン</span>' : ''}${vb ? (col => `<span class="vbtag" style="--cc:var(--c-${/^[白青緑黒赤茶紫]$/.test(col) ? col : '無'})" title="ヴァリアブル：特殊Gとして扱います。逆側の文面：${esc((known.vx || [`${known.c}国力1を発生する`]).join(' '))}">G ${col}</span>`)(vbCol(known)) : ''}${(c.f && known) ? backFace(c.o, '裏') : miniFace(c, c.o)}${coinBadges(c)}${tmb}${src === 'pub' && !c.f && !c.vb && known && !c.v ? kwHtml(c, known) : ''}${ust}${subs ? `<div class="subs">${subs}</div>` : ''}</div>`;
 }
 function zoneHtml(seat, z, cls = '') {
   const arr = VS.seats[seat].z[z];
@@ -1432,7 +1549,8 @@ function seatStrip(seat, me) {
   const status = !s.name ? '<span class="off">（空席）</span>' : s.online ? '' : '<span class="off">（切断中）</span>';
   const act = VS.active === seat ? '<span class="act">● ターンプレイヤー</span>' : '';
   const hand = me ? '' : ` 手札 <b>${s.hn}</b>枚 ${s.hn ? '<span style="letter-spacing:-2px">' + '▮'.repeat(Math.min(s.hn, 20)) + '</span>' : ''}`;
-  return `<div class="bstrip"><b>${esc(s.name || `席${seat + 1}`)}</b>${status}${act}${vpBadge(seat)}<span>${s.ready ? (seat === mySeat() && B.priv && B.priv.dname ? esc(B.priv.dname) : '準備OK') : (s.name ? '準備中…' : '')}</span><span>${hand}</span></div>`;
+  const wn = VS.wins && VS.wins.some(Boolean) ? `<span class="wins" title="この部屋での勝ち数">${VS.wins[seat] | 0}勝</span>` : '';
+  return `<div class="bstrip"><b>${esc(s.name || `席${seat + 1}`)}</b>${status}${act}${wn}${vpBadge(seat)}<span>${s.ready ? (seat === mySeat() && B.priv && B.priv.dname ? esc(B.priv.dname) : '準備OK') : (s.name ? '準備中…' : '')}</span><span>${hand}</span></div>`;
 }
 function phaseBar(S, me) {
   // 左端の縦長の欄：今どのフェイズか
@@ -1516,6 +1634,24 @@ function sentOverlay() {
   return `<div class="bcast bsent" style="--n:${T.ids.length}"><div class="shh"><span class="hudtag">${esc(T.src || 'EFFECT')}</span><b>${who}</b>が${esc(T.to)}へ送ったカード<span class="shr">表にして${esc(T.to)}へ（記録にも出ています）</span><button class="primary mini" data-sentok="${esc(T.k)}">OK</button></div><div class="zc">${cards}</div></div>`;
 }
 // ターンエンドの確認（相手に「エンド前にやることはありますか？」）
+// 決着の表示（12/25）。「閉じる」は自分の画面だけ。間違いの時は負けた側が「戻す」で直前の操作を戻せば決着も消える
+function overOverlay() {
+  const O = VS.over; if (!O || B.overSeen === O.k) return '';
+  const me = mySeat(), nm = i => esc(VS.seats[i].name || `席${i + 1}`), w = VS.wins || [];
+  const head = isPlayer() ? (O.win === me ? 'YOU WIN' : 'YOU LOSE') : 'GAME SET';
+  return `<div class="bover${isPlayer() ? (O.win === me ? ' win' : ' lose') : ''}"><span class="hudtag">${head}</span>
+    <div class="ob"><b>${nm(O.win)}</b> の勝ち</div>
+    <div class="note">${nm(O.loser)}が${O.why === '投了' ? '投了しました' : esc(O.why)}${w.length ? `　通算 ${nm(0)} ${w[0] | 0}勝・${nm(1)} ${w[1] | 0}勝` : ''}</div>
+    <div class="ebtn">${isPlayer() ? '<button id="bOverNew" class="primary">盤面リセット（再戦）</button>' : ''}<button id="bOverClose" class="ghost">閉じる</button></div>
+    ${isPlayer() && O.why !== '投了' ? '<div class="note" style="font-size:11px">間違いの時は、最後の操作をした人が「↶ 戻す」で戻せます</div>' : ''}</div>`;
+}
+function askConcede() {
+  resetDlg.innerHTML = `<h3>投了しますか？</h3><p class="note">負けを認めて対戦を終えます。相手の勝ちとして記録に残ります。</p>
+    <div class="row"><button id="cYes" class="primary">投了する</button><button id="cNo" class="ghost" style="margin-left:auto">やめる</button></div>`;
+  resetDlg.showModal();
+  resetDlg.querySelector('#cYes').onclick = () => { resetDlg.close(); act({ t: 'concede' }); };
+  resetDlg.querySelector('#cNo').onclick = () => resetDlg.close();
+}
 function endOverlay() {
   const E = VS.endAsk; if (!E) return '';
   const me = mySeat(), ask = esc(VS.seats[E.seat].name || '手番の人'), chn = esc(VS.seats[E.ch].name || '相手');
@@ -1553,7 +1689,9 @@ function render() {
         <span class="note">Gがない時は公開して1度だけ${HAND0}枚で引き直せます。さらに引き直すと1枚ずつ減ります</span>`;
     } else {
       const mine = S.active === me;
-      ctl = (S.active == null ? `<button id="bFirst" class="primary">自分が先攻</button><button id="bFirstR">先攻をランダムで決める</button>`
+      const ud = S.ud && S.ud.seat === me ? S.ud : null;
+      ctl = (ud ? `<button id="bUndo" class="undo" ${ud.no ? 'disabled' : ''} title="${ud.no ? '相手の手札・本国にも関わった操作なので戻せません' : '直前の操作を戻す（Ctrl+Z）'}：${esc(ud.m)}">↶ 戻す</button>` : '')
+        + (S.active == null ? `<button id="bFirst" class="primary">自分が先攻</button><button id="bFirstR">先攻をランダムで決める</button>`
           : '') + `
         <input type="number" id="bN" min="1" max="50" value="${esc(nVal)}" title="枚数"><span>枚を</span>
         <button id="bDraw">引く</button>${hqOn(me) ? `<button id="bDmgX" class="hqdmg" title="司令部の移送が場にあるので、本国のダメージは捨て山の代わりに除外へ（本国の上から枚数ぶん）">ダメージ→除外</button><button id="bMill" title="ダメージ以外で本国の上を捨て山へ移す効果に">本国→捨て山</button>` : '<button id="bMill" title="戦闘ダメージ・資源など">本国→捨て山</button>'}<button id="bBanish" title="本国の上から枚数ぶんを表向きで除外へ">本国→除外</button><button id="bHeal" title="回復：捨て山の上から枚数ぶんを、裏向きのまま1枚ずつ本国の上へ">回復</button><button id="bLook" title="サーチ：上から見て選び、残りを上か下へ好きな順で戻す">上から見る</button>
@@ -1596,15 +1734,17 @@ function render() {
     ${pickOverlay()}
     ${sentOverlay()}
     ${endOverlay()}
+    ${overOverlay()}
     </div>
   </div>
   <div class="bside">
     <div class="binfo">
       <div>部屋コード <span class="roomcode" id="bCodeCopy" title="クリックでコピー">${esc(B.code)}</span></div>
       <div>${esc(B.name)}：${roleTxt}　観戦 ${S.spect.length}人${S.spect.length ? `（${esc(S.spect.join('、'))}）` : ''}</div>
-      <div class="hostbtn"><button id="bReload" class="ghost mini" title="卓を読み込み直します（画面がおかしい時・新しい版にする時）。同じ部屋・同じ席にそのまま入り直します">再読み込み</button><button id="bSe" class="ghost mini" title="ドローの効果音">音 ${seOn() ? 'ON' : 'OFF'}</button></div>
+      <div class="hostbtn"><button id="bReload" class="ghost mini" title="卓を読み込み直します（画面がおかしい時・新しい版にする時）。同じ部屋・同じ席にそのまま入り直します">再読み込み</button><button id="bSe" class="ghost mini" title="効果音（ドロー・ターン開始・フェイズ開始）">音 ${seOn() ? 'ON' : 'OFF'}</button></div>
+      <div class="hostbtn"><span class="note">音量</span><input type="range" id="bVol" class="vol" min="0" max="100" step="5" value="${seVol()}" title="音量 ${seVol()}"><button id="bKeys" class="ghost mini" title="キーボードの近道（? でも開きます）">キー操作</button></div>
       ${B.role === 'host' ? `<div class="hostbtn"><button id="bRec" class="ghost mini" title="操作の記録をファイルに保存（将来の再生用）">記録を保存</button></div>` : ''}
-      ${isPlayer() ? `<div class="hostbtn"><button id="bNew" class="ghost mini" title="対戦が終わったら：盤面を全部空にして再戦します（確認が出ます）">盤面リセット（再戦）</button></div>` : ''}
+      ${isPlayer() ? `<div class="hostbtn"><button id="bNew" class="ghost mini" title="対戦が終わったら：盤面を全部空にして再戦します（確認が出ます）">盤面リセット（再戦）</button>${S.active != null && !S.over && S.seats[me].su === 'done' ? '<button id="bConcede" class="ghost mini" title="負けを認めて対戦を終えます（確認が出ます）">投了</button>' : ''}</div>` : ''}
     </div>
     <div class="bprev" id="bPrev"><div class="note" style="align-self:center">カードに乗せると大きく出ます</div></div>
     <div class="blog" id="bLog">${S.log.map(l => `<div class="${l.c}">${esc(l.m)}</div>`).join('')}</div>
@@ -1672,7 +1812,13 @@ function wire() {
   on('bNext', () => nextPhase());
   on('bEnd', () => act({ t: 'endTurn' }));
   on('bLookOpen', () => openLook());
-  on('bSe', () => { store.set('se', seOn() ? '0' : '1'); render(); if (seOn()) drawSE(1); });
+  on('bSe', () => { store.set('se', store.get('se', '1') !== '0' ? '0' : '1'); if (store.get('se') !== '0' && !seVol()) store.set('vol', '70'); render(); if (seOn()) drawSE(1); });
+  const vol = $('bVol'); if (vol) { vol.oninput = () => { store.set('vol', vol.value); vol.title = '音量 ' + vol.value; if (sMaster) sOut(sMaster.context); }; vol.onchange = () => { if (+vol.value && store.get('se', '1') === '0') store.set('se', '1'); render(); if (seOn()) drawSE(1); }; }
+  on('bKeys', showKeys);
+  on('bUndo', () => act({ t: 'undo' }));
+  on('bConcede', askConcede);
+  on('bOverNew', askReset);
+  on('bOverClose', () => { B.overSeen = VS.over && VS.over.k; render(); });
   on('bReload', () => {
     if (B.role === 'host' && B.conns.length && !(B.rlAsk && Date.now() - B.rlAsk < 5000)) { B.rlAsk = Date.now(); toast('あなたは部屋の管理役です。読み込み直す間、相手と観戦の人も一度切れます（相手は「入り直す」で戻れます）。もう一度押すと読み込み直します'); return; }
     try { sessionStorage.setItem('gw.rejoin', JSON.stringify({ role: B.role, code: B.code, name: B.name, t: Date.now() })); } catch (e) {}
@@ -2269,7 +2415,9 @@ function autoHost(fx, c, seat) {
   sendFx(seat, { t: fx.k === 'draw2' ? 'draw' : fx.k, n: fx.n || 2, src });
 }
 // 効果を動かす人のブラウザで
-function handleFx(m) {
+// 管理役から来た効果の続き。受けた後の本国・手札を「ひとつ戻す」の基準にする（次の操作を戻した時に、窓などが消えないように）
+function handleFx(m) { handleFx0(m); if (B.priv) B.privBase = clone(B.priv); }
+function handleFx0(m) {
   if (!B.priv || !m) return;
   const P = B.priv;
   if (P.fx && P.fx.cards && ['sarasa', 'brief'].includes(P.fx.t) && m.t !== 'briefDone' && m.t !== 'draw') { P.deck.unshift(...P.fx.cards); P.fx = null; }   // やりかけの物は本国の上へ戻してから
@@ -2307,6 +2455,7 @@ function handleFx(m) {
   // 12/17 茶単ウォルター：月のマウンテンサイクル（捨て山の上を見る。中身は管理役から届く）・出土品・マックスター&ローズ・御大将（ターン終了時の廃棄）
   if (m.t === 'mount') { P.fx = { t: 'mount', src: m.src, cards: (m.cards || []).filter(c => BY_ID.has(c.id)).slice(0, 10), sel: null }; savePriv(); render(); openFx(); return; }
   if (m.t === 'dig' || m.t === 'maxter') { P.fx = { t: m.t, src: m.src, sel: null }; savePriv(); render(); openFx(); return; }
+  if (m.t === 'hlimit') { P.fx = { t: 'hlimit', src: '手札の調整', n: Math.max(1, m.n | 0), sels: [] }; savePriv(); render(); openFx(); return; }
   if (m.t === 'odai') { P.fx = { t: 'odai', src: m.src, n: Math.max(1, m.n | 0), sels: [] }; savePriv(); render(); openFx(); }
 }
 // 出土品：両者のジャンクヤードにある表向きのユニット。マックスター&ローズ：両者のハンガー・ジャンクヤードのカード
@@ -2360,6 +2509,11 @@ function openFx() {
     body = `<p class="note">『御大将』のターン終了時の効果です。手札と自軍ハンガーから、廃棄するカードを${F.n}枚まで押して選んでください（ジャンクヤードへ行きます）。廃棄しなくても構いません。</p>
       <div class="plist">${T.map(({ c, z }, i) => `<div class="${sel.includes(c.u) ? 'fxsel' : ''}" data-fx="${esc(c.u)}">${slot(c, 'list').replace(/draggable="(true|false)"/g, 'draggable="false"')}<div class="idx">${z === 'hand' ? '手札' : 'ハンガー'}</div></div>`).join('') || '<div class="note">（手札もハンガーもありません）</div>'}</div>`;
     ok = `<button id="fxOk" class="primary">${sel.length ? `選んだ${sel.length}枚を廃棄する` : '廃棄しないで終わる'}</button>`;
+  } else if (F.t === 'hlimit') {   // 手札の調整（ターン終了時、手札が上限を超えた分を選んで廃棄）
+    const H = B.priv.hand, need = Math.min(F.n, H.length), sel = F.sels.filter(u => H.some(c => c.u === u));
+    body = `<p class="note">ターン終了時の手札の調整です。手札の上限は${HAND_MAX}枚なので、廃棄するカードを<b>${need}枚</b>押して選んでください（ジャンクヤードへ行きます）。</p>
+      <div class="plist">${H.map((c, i) => `<div class="${sel.includes(c.u) ? 'fxsel' : ''}" data-fx="${esc(c.u)}">${slot(c, 'list').replace(/draggable="(true|false)"/g, 'draggable="false"')}</div>`).join('')}</div>`;
+    ok = `<button id="fxOk" class="primary" ${sel.length === need ? '' : 'disabled'}>選んだ${sel.length}/${need}枚を廃棄する</button>`;
   } else if (F.t === 'politic') {
     const H = B.priv.hand;
     body = `<p class="note">あなたの手札です。廃棄する1枚を押して選んでください（ジャンクヤードへ行きます）。</p>
@@ -2372,7 +2526,7 @@ function openFx() {
     ok = `<button id="fxOk" class="primary" ${F.sel && T.some(x => x.c.u === F.sel) ? '' : 'disabled'}>選んだカードを破壊する</button>`;
   }
   fxDlg.innerHTML = `<h3>『${esc(F.src)}』の効果</h3>${body}
-    <div class="row">${ok}<button id="fxNo" class="ghost">効果をやめる${F.t === 'sarasa' ? '（本国の上へ戻す）' : ''}</button><button id="fxClose" class="ghost" style="margin-left:auto">いったん閉じる</button></div>`;
+    <div class="row">${ok}<button id="fxNo" class="ghost">${F.t === 'hlimit' ? '調整しない（手で直す）' : `効果をやめる${F.t === 'sarasa' ? '（本国の上へ戻す）' : ''}`}</button><button id="fxClose" class="ghost" style="margin-left:auto">いったん閉じる</button></div>`;
   if (!fxDlg.open) fxDlg.showModal();
   const done = msg => { B.priv.fx = null; savePriv(); fxDlg.close(); render(); if (msg) act({ t: 'note', msg }); };
   fxDlg.querySelector('#fxClose').onclick = () => { fxDlg.close(); render(); };
@@ -2386,6 +2540,7 @@ function openFx() {
     if (F.t === 'sarasa') { B.priv.deck.unshift(...F.cards); done(`『${F.src}』の効果をやめました（見ていた${F.cards.length}枚は本国の上へ元の順で）`); }
     else if (F.t === 'mount') done(`『${F.src}』の効果をやめました（捨て山はそのまま）`);
     else if (F.t === 'odai') done(`『${F.src}』：廃棄しないで終えました`);
+    else if (F.t === 'hlimit') done('手札の調整をしないで閉じました（手で直します）');
     else done(`『${F.src}』の効果をやめました${F.t === 'politic' ? '（手札の廃棄はしていません）' : '（対象なし）'}`);
   };
   fxDlg.querySelector('#fxOk').onclick = () => {
@@ -2417,6 +2572,14 @@ function openFx() {
       if (hs.length) act({ t: 'enter', cards: hs, zone: 'junk', src: 'hand' });
       sel.filter(x => x.z === 'hangar').forEach(x => act({ t: 'move', u: x.c.u, seat: x.c.o ?? mySeat(), zone: 'junk' }));
       act({ t: 'note', msg: sel.length ? `『${F.src}』で手札・ハンガーから${sel.length}枚を廃棄しました` : `『${F.src}』：廃棄しないで終えました` });
+    } else if (F.t === 'hlimit') {
+      if (!online()) return toast('つながっていません');
+      const H = B.priv.hand, need = Math.min(F.n, H.length), us = F.sels.filter(u => H.some(c => c.u === u));
+      if (us.length !== need) return;
+      B.priv.fx = null; savePriv(); fxDlg.close();
+      const hs = us.map(takeFromHand).filter(Boolean); render();
+      if (hs.length) act({ t: 'enter', cards: hs, zone: 'junk', src: 'hand' });
+      act({ t: 'note', msg: `手札の調整で${hs.length}枚を廃棄しました（手札${B.priv.hand.length}枚）` });
     } else if (F.t === 'politic') {
       if (!online()) return toast('つながっていません');
       const c = takeFromHand(F.sel); if (!c) { openFx(); return; }
@@ -2434,7 +2597,7 @@ function openFx() {
     const mv = e.target.closest('[data-mv]');
     if (mv) { const L = F.cards, i = +mv.dataset.mv, j = i + +mv.dataset.d; [L[i], L[j]] = [L[j], L[i]]; savePriv(); openFx(); return; }
     const f = e.target.closest('[data-fx]'); if (!f) return;
-    if (F.t === 'odai') { const u = f.dataset.fx, i = F.sels.indexOf(u); if (i >= 0) F.sels.splice(i, 1); else if (F.sels.length < F.n) F.sels.push(u); else return toast(`${F.n}枚までです`); savePriv(); openFx(); return; }
+    if (F.t === 'odai' || F.t === 'hlimit') { const u = f.dataset.fx, i = F.sels.indexOf(u); if (i >= 0) F.sels.splice(i, 1); else if (F.sels.length < F.n) F.sels.push(u); else return toast(`${F.n}枚までです`); savePriv(); openFx(); return; }
     F.sel = F.sel === f.dataset.fx ? null : f.dataset.fx; savePriv(); openFx();
   };
   fxDlg.querySelector('.plist').onmouseover = e => { const t = e.target.closest('[data-cid]'); if (t) showPrev(t.dataset.cid); };
@@ -2645,6 +2808,33 @@ window.GW_AUTO = id => {
   if (fx.trBoost) out.push('セットしたユニットに +X/+X/+X を自動で足す');
   return out.join('、');
 };
+// キーボードの近道（12/25）。文字を入れている時・窓が開いている時は効かない
+const KEYS = [['Ctrl+Z / Z', '直前の自分の操作を戻す'], ['D', '枚数の欄の数だけ引く'], ['N', '次のフェイズへ（自分のターン）'], ['E', 'ターンエンド（自分のターン）'],
+  ['R', 'マウスを乗せた場のカードをロール／リロール'], ['V', 'マウスを乗せたカードを詳しく見る'], ['Esc', 'メニュー・大きい表示を閉じる'], ['?', 'この一覧']];
+function showKeys() {
+  resetDlg.innerHTML = `<h3>キー操作</h3><table class="keys">${KEYS.map(([k, d]) => `<tr><th>${esc(k)}</th><td>${esc(d)}</td></tr>`).join('')}</table>
+    <div class="row"><button id="kOk" class="primary" style="margin-left:auto">閉じる</button></div>`;
+  resetDlg.showModal(); resetDlg.querySelector('#kOk').onclick = () => resetDlg.close();
+}
+document.addEventListener('keydown', e => {
+  if (!B.S || !root.offsetParent || e.isComposing || e.altKey || e.metaKey) return;
+  const t = e.target; if (t && (t.closest('input,textarea,select,[contenteditable="true"]'))) return;
+  if (document.querySelector('dialog[open]') || ctx.classList.contains('on') || zoomEl.classList.contains('on')) return;
+  const k = e.key.toLowerCase(), ctrl = e.ctrlKey;
+  if (ctrl && k !== 'z') return;
+  const hov = () => { const L = [...root.querySelectorAll(':hover')].filter(x => x.matches('[data-u],[data-cid]')); return L[L.length - 1] || null; };
+  const playing = isPlayer() && B.priv && VS && VS.seats[mySeat()].su === 'done';
+  let done = true;
+  if (k === 'z') { if (isPlayer()) act({ t: 'undo' }); }
+  else if (k === '?' || (k === '/' && e.shiftKey)) showKeys();
+  else if (k === 'd' && playing) { const n = draw(N()); render(); act({ t: 'note', msg: `${n}枚引きました` }); }
+  else if (k === 'n' && playing && VS.active === mySeat() && !VS.endAsk) nextPhase();
+  else if (k === 'e' && playing && VS.active === mySeat() && !VS.endAsk) act({ t: 'endTurn' });
+  else if (k === 'r' && isPlayer()) { const h = hov(); if (h && h.dataset.src === 'pub' && h.dataset.u && !h.dataset.coin) act({ t: 'roll', u: h.dataset.u }); else done = false; }
+  else if (k === 'v') { const h = hov(); if (h && h.dataset.cid) zoomCard(h.dataset.cid, h.dataset.src === 'pub' ? h.dataset.u : undefined); else done = false; }
+  else done = false;
+  if (done) e.preventDefault();
+});
 if (window.renderAll) window.renderAll(true);   // デッキ構築の画面は battle.js より先に描かれるので、印を出すため描き直す
 window.GWB = B; // 調べ物用
 if (LOCAL) window.GWT = { playFrom, takeFromHand, draw, render, act, castFromHand, savePriv, playFromDeck, cname, vbBlock, vbLabel, mySeat, vs: () => VS, priv: () => B.priv, turnBanner, phaseBanner, resetTb: () => { turnSeen = "x"; phaseSeen = "x"; } };   // 試験モードだけ：画面確認の道具から操作する用

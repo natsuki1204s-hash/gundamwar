@@ -568,3 +568,27 @@ body:has(#battle.on) #toast{bottom:auto;top:56px}
 #swapBar button{margin-left:8px}
 /* 司令部の移送（O-91）が場にある間のダメージボタン（捨て山の代わりに除外へ） */
 button.hqdmg { border-color: #d9534f; color: #ffb3ae; box-shadow: 0 0 0 1px rgba(217, 83, 79, .5) inset; }
+
+/* ── 12/25 ひとつ戻す・決着・キーワード・音量 */
+.bctl .undo{border-color:#9fd3ff;color:#cfe9ff}
+.bctl .undo:disabled{opacity:.45}
+.bover{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);z-index:60;min-width:340px;max-width:min(560px,calc(100% - 24px));padding:16px 26px 18px;display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;
+  clip-path:polygon(0 0,calc(100% - 16px) 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px));
+  background:linear-gradient(180deg,#22202e,#121119);box-shadow:inset 0 0 0 1px var(--accent),0 16px 44px #000e;animation:overIn .35s ease-out}
+.bover.win{box-shadow:inset 0 0 0 1px #ffd45f,0 16px 44px #000e}
+.bover.win .hudtag{background:#ffd45f}
+.bover.lose .hudtag{background:#9aa3b8}
+.bover .hudtag{font-size:14px;padding:2px 16px 2px 10px}
+.bover .ob{font-size:26px;font-weight:900;color:#fff;font-family:"Chakra Petch","M PLUS 1",sans-serif}
+.bover .ob b{color:#ffd45f}
+.bover .ebtn{display:flex;gap:8px}
+@keyframes overIn{from{opacity:0;transform:translate(-50%,-50%) scale(.9)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
+.bstrip .wins{background:#3b3420;color:#ffd45f;border:1px solid #806a2a;border-radius:3px;padding:0 5px;font-size:11px;font-weight:800}
+.kws{position:absolute;left:1px;top:15px;z-index:2;display:flex;flex-direction:column;gap:1px;pointer-events:auto;cursor:help}
+.kws i{font-style:normal;background:#2b1640e6;border:1px solid #c58bff;color:#f0dcff;border-radius:3px;padding:0 2px;font-size:8.5px;font-weight:900;line-height:1.25;white-space:nowrap;font-family:"Chakra Petch","M PLUS 1",sans-serif}
+.slot.r .kws{top:calc(50% - var(--cw) * .5 + 15px)}
+.binfo .vol{width:70px;vertical-align:middle;accent-color:var(--accent)}
+table.keys{border-collapse:collapse;margin:6px 0 10px}
+table.keys th{text-align:left;padding:3px 14px 3px 0;font-family:"Chakra Petch",monospace;white-space:nowrap;color:var(--accent)}
+table.keys td{padding:3px 0}
+[data-zone="junk"] .kws,[data-zone="removed"] .kws,[data-zone="discard"] .kws{display:none}

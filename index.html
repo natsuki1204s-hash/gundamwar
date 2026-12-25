@@ -132,6 +132,21 @@ dialog::backdrop{background:#000a}
 dialog h3{margin:0 0 8px}
 dialog textarea{width:100%;height:220px;font-family:ui-monospace,Consolas,monospace;font-size:12px}
 dialog .row{justify-content:flex-end;margin-top:10px}
+/* 内訳・試し引き（12/25） */
+dialog.tooldlg{max-width:760px}
+.dstat{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px}
+.dstat h4{margin:0 0 4px;font-size:13px;color:var(--sub)}
+.hbar{display:flex;align-items:center;gap:6px;font-size:12px;margin:2px 0}
+.hbar>span:first-child{width:72px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hbar .bar{height:12px;border-radius:2px;background:var(--accent);min-width:2px}
+.hbar b{font-size:12px}
+.curve{display:flex;align-items:flex-end;gap:4px;height:110px;padding-top:14px}
+.curve>div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;font-size:11px;color:var(--sub)}
+.curve .col{width:100%;background:var(--accent);border-radius:2px 2px 0 0;position:relative}
+.curve .col b{position:absolute;top:-15px;left:0;right:0;text-align:center;color:var(--text);font-size:11px}
+.drawhand{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin:8px 0;max-height:62vh;overflow:auto}
+.drawhand .card{cursor:pointer}
+@media (max-width:700px){.dstat{grid-template-columns:1fr}}
 .note{color:var(--sub);font-size:12px}
 
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#000d;border:1px solid var(--line);padding:8px 16px;border-radius:999px;opacity:0;transition:.2s;pointer-events:none;z-index:99}
@@ -167,7 +182,7 @@ dialog .row{justify-content:flex-end;margin-top:10px}
 </style>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=M+PLUS+1:wght@500;700;800&display=swap">
-<link rel="stylesheet" href="battle.css?v=20261223a">
+<link rel="stylesheet" href="battle.css?v=20261225a">
 </head>
 <body class="vbuilder">
 <header>
@@ -229,6 +244,8 @@ dialog .row{justify-content:flex-end;margin-top:10px}
         <div class="row">
           <button id="exportBtn">デッキコードを出す</button>
           <button id="importBtn">読み込む</button>
+          <button id="statBtn" title="色・種類・合計国力の分布、Gの色と要る色">内訳</button>
+          <button id="drawBtn" title="デッキを切って最初の手札6枚を引いてみます">試し引き</button>
           <button id="ruleBtn" class="ghost" style="margin-left:auto">ルール設定</button>
         </div>
       </div>
@@ -278,6 +295,7 @@ dialog .row{justify-content:flex-end;margin-top:10px}
   </div>
 </dialog>
 
+<dialog id="toolDlg" class="tooldlg"></dialog>
 <div id="toast"></div>
 <input type="file" id="slvFile" accept="image/*" hidden>
 <input type="file" id="imgFile" accept="image/*" hidden>
@@ -705,6 +723,65 @@ $('delDeck').onclick = () => {
 };
 
 // =====================================================================
+//  内訳と試し引き（12/25）
+// =====================================================================
+function hbars(rows, color) {
+  const mx = Math.max(1, ...rows.map(r => r[1]));
+  return rows.map(([l, n, cc]) => `<div class="hbar"><span>${esc(l)}</span><div class="bar" style="width:${(n / mx * 100 * .7).toFixed(1)}%;${cc ? `background:var(--c-${cc})` : color ? `background:${color}` : ''}"></div><b>${n}</b></div>`).join('') || '<div class="note">（なし）</div>';
+}
+function openStats() {
+  const d = cur(), ents = deckEntries(d), n = ents.reduce((s, e) => s + e[1], 0);
+  if (!n) return toast('デッキが空です');
+  const byColor = {}, byType = {}, curve = {}, needCol = {}, gCol = {};
+  let nonG = 0, sumTotal = 0;
+  ents.forEach(([c, k]) => {
+    byType[c.t] = (byType[c.t] || 0) + k;
+    if (c.t === 'G') { const col = c.c || '無'; gCol[col] = (gCol[col] || 0) + k; return; }
+    byColor[c.c] = (byColor[c.c] || 0) + k;
+    const t = total(c);
+    if (t >= 0) { const key = Math.min(t, 8); curve[key] = (curve[key] || 0) + k; nonG += k; sumTotal += t * k; }
+    if (c.k && c.k[0] != null && c.c && c.c !== '無') needCol[c.c] = Math.max(needCol[c.c] || 0, +c.k[0] || 0);
+  });
+  const cmax = Math.max(1, ...Object.values(curve));
+  const curveHtml = Array.from({ length: 9 }, (_, i) => { const v = curve[i] || 0; return `<div><div class="col" style="height:${(v / cmax * 100).toFixed(1)}%">${v ? `<b>${v}</b>` : ''}</div>${i === 8 ? '8+' : i}</div>`; }).join('');
+  const needHtml = Object.entries(needCol).sort((a, b) => COLORS.indexOf(a[0]) - COLORS.indexOf(b[0]))
+    .map(([col, need]) => { const have = gCol[col] || 0; return `<div class="hbar"><span>${col}</span><span>指定国力 最大${need}</span><span style="margin-left:auto">G ${have}枚</span>${have < need ? '<span class="bad" style="color:var(--danger)">少ない</span>' : ''}</div>`; }).join('') || '<div class="note">（色の指定がありません）</div>';
+  $('toolDlg').innerHTML = `<h3>「${esc(d.name)}」の内訳（${n}枚）</h3>
+    <div class="dstat">
+      <div><h4>色（G以外）</h4>${hbars(COLORS.filter(c => byColor[c]).map(c => [c, byColor[c], c]))}</div>
+      <div><h4>種類</h4>${hbars(TYPES.filter(([t]) => byType[t]).map(([t, l]) => [l, byType[t]]))}</div>
+      <div><h4>合計国力の分布（G以外）　平均 ${nonG ? (sumTotal / nonG).toFixed(2) : '-'}</h4><div class="curve">${curveHtml}</div></div>
+      <div><h4>Gの色（基本G・特殊G）</h4>${hbars(COLORS.filter(c => gCol[c]).map(c => [c, gCol[c], c]))}
+        <h4 style="margin-top:10px">色ごとに要る指定国力とGの枚数</h4>${needHtml}</div>
+    </div>
+    <p class="note">特殊Gは文面の色で数えています（2色出る物・条件付きの物も1色として）。</p>
+    <div class="row"><button id="tdOk" class="primary">閉じる</button></div>`;
+  $('toolDlg').showModal(); $('tdOk').onclick = () => $('toolDlg').close();
+}
+let trial = null;
+function openDraw(again) {
+  const d = cur(), list = [];
+  deckEntries(d).forEach(([c, k, id]) => { for (let i = 0; i < k; i++) list.push(c); });
+  if (!list.length) return toast('デッキが空です');
+  if (!trial || again) {
+    for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
+    trial = { deck: list, hand: list.splice(0, 6), n: (trial && again ? trial.n : 0) + 1 };
+  }
+  const g = trial.hand.filter(c => c.t === 'G').length;
+  $('toolDlg').innerHTML = `<h3>試し引き（${trial.n}回目）</h3>
+    <p class="note">手札 ${trial.hand.length}枚（うちG <b>${g}</b>枚）／本国 残り${trial.deck.length}枚。カードを押すと詳しく見られます。</p>
+    <div class="drawhand">${trial.hand.map((c, i) => `<div data-i="${i}">${cardFace(c, { small: true })}</div>`).join('')}</div>
+    <div class="row"><button id="tdAgain" class="primary">切り直して6枚</button><button id="tdOne" ${trial.deck.length ? '' : 'disabled'}>1枚引く</button><button id="tdOk" class="ghost" style="margin-left:auto">閉じる</button></div>`;
+  if (!$('toolDlg').open) $('toolDlg').showModal();
+  $('tdAgain').onclick = () => openDraw(true);
+  $('tdOne').onclick = () => { if (trial.deck.length) trial.hand.push(trial.deck.shift()); openDraw(); };
+  $('tdOk').onclick = () => { $('toolDlg').close(); trial = null; };
+  $('toolDlg').querySelector('.drawhand').onclick = e => { const t = e.target.closest('[data-i]'); if (t) { $('toolDlg').close(); openSheet(trial.hand[+t.dataset.i].id); } };
+}
+$('statBtn').onclick = openStats;
+$('drawBtn').onclick = () => { trial = null; openDraw(true); };
+
+// =====================================================================
 //  スリーブ（デッキごとの裏面の画像。2026-11-17）
 //  デッキに sl＝画像のキー「SLV|デッキのid」を持つ。画像はカード画像と同じ置き場（みんなの画像があればそこへ。相手・観戦者にも見える）。
 //  対戦卓では「準備」の時に sl を送り、席に覚える（battle.js の backFace）。複製したデッキは同じ画像を指す。
@@ -981,6 +1058,6 @@ if (!CARDS.length) document.body.innerHTML = '<p style="padding:20px">cards.js �
 else { renderAll(); if (window._bdScroll) $('results').scrollTop = window._bdScroll; Images.init().then(() => renderAll(true)); }
 </script>
 <script src="lib/peerjs.min.js"></script>
-<script src="battle.js?v=20261223b"></script>
+<script src="battle.js?v=20261225a"></script>
 </body>
 </html>
