@@ -330,6 +330,18 @@ function playedIn(S, seat, cards, nm) {
     }
   }
 }
+// キャラクターがプレイされて場に出た時（ユニットにセット・Gにセットも含む）。z＝出た置き場（セットならセット先の置き場）、hand＝手札から（2026-12-26 黒紫ラジエル）
+function playedChar(S, seat, cards, z, nm, hand) {
+  for (const c of cards) {
+    if (c.f || !c.id) continue;
+    if (c.id === ECO_ID && HQ_ZONES.includes(z)) {   // エコ・カローレ (自動B)：プレイされて場に出たら1枚引く
+      if (canReach(seat)) sendFx(seat, { t: 'draw', n: 1, src: 'エコ・カローレ' }); else log('『エコ・カローレ』の効果：カード1枚を引く（手で）');
+    }
+    if (c.id === WRM_ID && hand && z === 'G') {   // 王留美 (自動B)：手札からプレイされてGにセットされたら2枚引く
+      if (canReach(seat)) sendFx(seat, { t: 'draw', n: 2, src: '王留美' }); else log('『王留美』の効果：カード2枚を引く（手で）');
+    }
+  }
+}
 function log(msg, cls = '') { const S = B.S; S.log.push({ m: msg, c: cls }); if (S.log.length > 300) S.log.splice(0, S.log.length - 300); }
 const zoneLabel = (seat, z) => (B.S.seats[seat].name || `席${seat + 1}`) + 'の' + ZONES[z];
 
@@ -419,8 +431,8 @@ function apply0(a, who) {
       const vbz = a.vb && ['G', 'deploy'].includes(a.zone);   // 前の版は deploy を送ってくるので、どちらでもG置き場へ
       const cards = a.cards.map(c => ({ u: c.u, id: c.id, o: who.seat, r: false, f: !!a.f && !PILES.includes(a.zone), s: [], ...(vbz ? { vb: true } : {}) }));
       if (vbz) { log(`${nm}が${a.src === 'hand' ? '手札' : '本国'}の『${cname(cards[0])}』をヴァリアブルでG置き場へ（逆向き・特殊G：国力${vbCol(BY_ID.get(cards[0].id))}、Gのプレイとして）`); S.seats[a.seat ?? who.seat].z.G.push(...cards); return; }
-      let onto = null;
-      if (a.onto) { const t = findCard(S, a.onto); if (t && !t.c.coin) { onto = t.c; putOnto(t, cards); } else tz.push(...cards); }
+      let onto = null, ontoZ = null;
+      if (a.onto) { const t = findCard(S, a.onto); if (t && !t.c.coin) { onto = t.c; ontoZ = t.zone; putOnto(t, cards); } else tz.push(...cards); }
       else tz.push(...cards);
       if (a.of && a.src === 'deck' && cards.length === 1) {   // 1枚ずつN回の処理（deckOneByOne）の1回ぶん
         const lb = { dmg: 'ダメージ', res: '資源', mill: '本国→捨て山', hq: 'ダメージ' }[a.why] || '';
@@ -432,7 +444,7 @@ function apply0(a, who) {
       const names = (cards.length > 3 && !['junk', 'removed'].includes(a.zone)) || SECRET.includes(a.zone) ? `${cards.length}枚` : cards.map(c => `『${c.f ? '裏向きのカード' : cname(c)}』`).join('');
       log(`${nm}が${from}${names}を${onto ? `『${cname(onto)}』にセット` : zoneLabel(a.seat ?? who.seat, a.zone) + 'へ'}`);
       // 司令部の移送（O-91）の(自動B)：手札からプレイされて場に出たら、自軍捨て山の全部を（そのままの順番で）自軍本国の下へ
-      if (a.src === 'hand' && !a.f && !onto && HQ_ZONES.includes(a.zone) && cards.some(c => c.id === HQ_ID)) {
+      if (a.src === 'hand' && !a.f && !a.fx && !onto && HQ_ZONES.includes(a.zone) && cards.some(c => c.id === HQ_ID)) {
         const own = S.seats[who.seat], arr = own.z.discard;
         if (!arr.length) log(`『司令部の移送』の効果：捨て山がないので、移すカードはありませんでした`);
         else {
@@ -442,7 +454,8 @@ function apply0(a, who) {
           log(`『司令部の移送』の効果：${nm}の捨て山${got.length}枚を、そのままの順番で本国の下に移しました`);
         }
       }
-      if (a.src === 'hand' && !a.f && !onto && HQ_ZONES.includes(a.zone)) playedIn(S, who.seat, cards, nm);
+      if (a.src === 'hand' && !a.f && !a.fx && !onto && HQ_ZONES.includes(a.zone)) playedIn(S, who.seat, cards, nm);
+      if (a.src === 'hand' && !a.f && !a.fx) playedChar(S, who.seat, cards, onto ? ontoZ : a.zone, nm, true);
       return;
     }
     case 'cast': {    // 手札のカード（コマンド）をプレイ：資源の分だけ本国の上から捨て山へ、カードは「プレイ中」（席の cmd）へ。盤の真ん中に出る
@@ -459,7 +472,9 @@ function apply0(a, who) {
     case 'resolve': { // プレイ中のカードの効果を解決し終えた（how:'cut'＝打ち消された、'manual'＝自動にしない）→ 持ち主のジャンクヤードへ
       const f = findCard(S, a.u); if (!f || f.zone !== 'cmd' || f.parent) return;
       // 自動解決のカード（AUTO_FX）：効果を動かす席（ふつうは持ち主。密約は引く人）がいるか先に見る
-      const fx = !a.how && AUTO_FX[f.c.id], fxSeat = fx && fx.pick && S.seats[a.ds] ? a.ds | 0 : f.c.o;
+      const fx = !a.how && AUTO_FX[f.c.id], oppSeat = S.seats.findIndex((x, i) => i !== f.c.o && x.name);
+      const fxSeat = fx && fx.pick && S.seats[a.ds] ? a.ds | 0 : fx && fx.opp ? oppSeat : f.c.o;
+      if (fx && fx.opp && oppSeat < 0) return '相手がいないので自動では解決できません（「手で解決」を使ってください）';
       if (fx && !canReach(fxSeat)) return `${S.seats[fxSeat].name || '持ち主'}がいないので自動では解決できません（「手で解決」を使ってください）`;
       f.arr.splice(f.i, 1);
       if (a.how === 'cut') t1Undo(S, f.seat, f.c.id);   // 打ち消されたカードは【ターン1枚制限】のプレイに数えない（同名をもう一度プレイできる）
@@ -528,6 +543,7 @@ function apply0(a, who) {
         card.s = subs; if (card.vb && !['deploy', 'G'].includes(a.zone)) card.vb = false; tz.push(card);
         log(`${nm}が『${cname(card)}』を${zoneLabel(a.seat, a.zone)}へ`);
         if (f.zone === 'hangar' && f.seat === who.seat && a.seat === who.seat && HQ_ZONES.includes(a.zone) && !card.f) playedIn(S, who.seat, [card], nm);   // ハンガーからのプレイ
+        if (f.zone === 'hangar' && f.seat === who.seat && !card.f) { const tc = a.onto && findCard(S, a.onto); playedChar(S, who.seat, [card], tc ? tc.zone : a.zone, nm, false); }
       }
       return;
     }
@@ -683,7 +699,7 @@ function apply0(a, who) {
       if (who.seat !== S.active) return '手番の人だけがフェイズを進められます';
       { const prev = S.phase;
       S.phase = Math.max(0, Math.min(PHASES.length - 1, a.p | 0));
-      log(`${PHASES[S.phase]}${a.drew != null ? `（${a.drew ? a.drew + '枚ドロー' : '先攻1ターン目なので引かない'}）` : ''}`, 'phase');
+      log(`${PHASES[S.phase]}${a.alt ? `（『${String(a.alt).slice(0, 30)}』でドローの代わりの効果）` : a.drew != null ? `（${a.drew ? a.drew + '枚ドロー' : '先攻1ターン目なので引かない'}）` : ''}`, 'phase');
       if (S.phase === RETURN_PH && prev !== RETURN_PH) returnStep(S); }
       return;
     // ターンエンド（2026-11-16）：手番の人が押すと、まず相手に「エンド前にやることはありますか？」と聞く（S.endAsk）。
@@ -1422,7 +1438,11 @@ const AUTO_FX = {
   // 2026-12-17 茶単ウォルター（ナツキのデッキ）の3枚。pick＝効果を動かすプレイヤーを選ぶ（ボタンが2つになる）
   'C-8|月のマウンテンサイクル': { k: 'mount', n: 5, pick: '見る', d: 'プレイヤー1人が自軍捨て山の上5枚から1枚を手札へ、残りは好きな順で捨て山の下へ' },
   'C-28|御大将': { k: 'odai', d: '捨て山の上3枚を引く。ターン終了時に手札・自軍ハンガーから2枚までを選んで廃棄' },
-  'C-22|出土品': { k: 'dig', d: 'ジャンクヤードのユニット1枚を選んで自軍ハンガーへ' }
+  'C-22|出土品': { k: 'dig', d: 'ジャンクヤードのユニット1枚を選んで自軍ハンガーへ' },
+  // 2026-12-26 黒紫ラジエル（ナツキのデッキ）の3枚。opp＝効果を相手のブラウザで動かす（相手の手札を使う）
+  'C-2|戦場の鈴音': { k: 'hang', n: 2, d: '本国の上2枚を自軍ハンガーへ' },
+  'C-00-7|知られざる戦い': { k: 'kill', d: '戦闘エリアにいる敵軍ユニット1枚を選んで破壊（持ち主のジャンクヤードへ）' },
+  'C-00-6|インテリジェンス・オフィサー': { k: 'intel', opp: true, d: '相手の手札1枚を無作為に廃棄。ユニットなら自軍配備エリアにリロール状態で出す' }
 };
 AUTO_FX['C-7|密約'].pick = '2枚引く';
 // プレイされて場に出た時の自動処理（apply の enter / ハンガーからの move → playedIn）
@@ -1434,6 +1454,8 @@ const isFemaleCh = x => { const k = !x.f && x.id && BY_ID.get(x.id); return !!k 
 const GP_SELF = /このカードは、?(白|青|緑|黒|赤|茶|紫)国力(\d)を発生する/;
 const gpOf = x => { if (!x) return x; if (x.gp || x.t !== 'CH') return x.gp; const m = GP_SELF.exec((x.x || []).join('/')); return m ? [m[1], +m[2], ''] : undefined; };
 const DIANA_ID = 'O-62|ディアナ帰還';
+// 2026-12-26 黒紫ラジエル（ナツキのデッキ）：エコ・カローレ（場に出たら1枚引く）・王留美（手札からGにセットで2枚引く）・尾行調査（ドローの代わりにジャンクヤードのユニットを手札へ）
+const ECO_ID = 'CH-00-7|エコ・カローレ', WRM_ID = 'CH-00-11|王留美', BIKO_ID = 'O-00-2|尾行調査';
 // 司令部の移送（O-91）：(自動B) プレイされて場に出たら捨て山を全部、そのままの順で本国の下へ（apply の enter）
 // (自動A) 場にある間、自軍本国のダメージは捨て山の代わりに除外へ（「ダメージ→除外」ボタン）。自軍効果の対象にならない（黒い覇道の候補から外す）
 const HQ_ID = 'O-91|司令部の移送', HQ_ZONES = ['deploy', 'space', 'earth', 'ring'];
@@ -2338,9 +2360,35 @@ function nextPhase() {
   const S = VS, p = S.phase + 1;
   if (p >= PHASES.length) return;
   if (p === 1) {
+    if (!(S.turn === 1 && S.active === S.first) && drawAlts().length) { askDraw(p); return; }
     const drew = S.turn === 1 && S.active === S.first ? 0 : draw(1);
     render(); act({ t: 'phase', p, drew });
   } else act({ t: 'phase', p });
+}
+// ドローフェイズの規定の効果を変えられるカード（2026-12-26。今は尾行調査だけ。DRAW_ALT に足せば窓の選択肢が増える）
+// 自軍の場（配備・戦闘エリア・リング）に表向き・リロール状態であれば、ドローフェイズに入る時に「ふつうに引く／カードを使う」を選ぶ窓を出す
+const DRAW_ALT = {
+  [BIKO_ID]: { b: '『尾行調査』を使う：ロールして(1)を支払い、自軍ジャンクヤードのユニット1枚を手札へ', need: () => pileTargets(['junk'], true).some(x => x.si === mySeat()), no: '自軍ジャンクヤードにユニットがありません' }
+};
+function drawAlts() {
+  const st = VS && VS.seats[mySeat()]; if (!st) return [];
+  return HQ_ZONES.flatMap(z => (st.z[z] || []).filter(c => DRAW_ALT[c.id] && !c.f && !c.r));
+}
+function askDraw(p) {
+  const L = drawAlts();
+  resetDlg.innerHTML = `<h3>ドローフェイズ</h3><p class="note">ドローの代わりに使えるカードが場にあります。どうしますか？</p>
+    <div style="display:flex;flex-direction:column;gap:6px;margin:8px 0">${L.map((c, i) => { const d = DRAW_ALT[c.id], ok = d.need(); return `<button data-alt="${i}" ${ok ? '' : `disabled title="${esc(d.no)}"`}>${esc(d.b)}${ok ? '' : `（${esc(d.no)}）`}</button>`; }).join('')}</div>
+    <div class="row"><button id="dNorm" class="primary">ふつうに1枚引く</button><button id="dNo" class="ghost" style="margin-left:auto">やめる（フェイズを進めない）</button></div>`;
+  resetDlg.showModal();
+  resetDlg.querySelector('#dNo').onclick = () => resetDlg.close();
+  resetDlg.querySelector('#dNorm').onclick = () => { resetDlg.close(); const drew = draw(1); render(); act({ t: 'phase', p, drew }); };
+  resetDlg.querySelectorAll('[data-alt]').forEach(b => b.onclick = () => {
+    const c = L[+b.dataset.alt]; resetDlg.close();
+    act({ t: 'phase', p, drew: 0, alt: cname(c) });
+    act({ t: 'roll', u: c.u });
+    act({ t: 'note', msg: `『${cname(c)}』でドローの代わりに、自軍ジャンクヤードのユニット1枚を手札に移します（(1)の支払いはGをロールしてください）` });
+    B.priv.fx = { t: 'biko', src: cname(c), sel: null }; savePriv(); render(); openFx();
+  });
 }
 
 // サーチ：本国の上から抜き出して見ているカード（B.priv.look。左が上から1枚目）
@@ -2412,7 +2460,7 @@ function autoHost(fx, c, seat) {
     sendFx(seat, { t: 'mount', cards, src });
     return;
   }
-  sendFx(seat, { t: fx.k === 'draw2' ? 'draw' : fx.k, n: fx.n || 2, src });
+  sendFx(seat, { t: fx.k === 'draw2' ? 'draw' : fx.k, n: fx.n || 2, src, by: c.o });
 }
 // 効果を動かす人のブラウザで
 // 管理役から来た効果の続き。受けた後の本国・手札を「ひとつ戻す」の基準にする（次の操作を戻した時に、窓などが消えないように）
@@ -2451,7 +2499,28 @@ function handleFx0(m) {
     act({ t: 'note', msg: pick.length ? `『${F.src}』：選ばれた${pick.length}枚を手札に加えました${rest.length ? `（残り${rest.length}枚は本国の上）` : ''}` : `『${F.src}』：表にした${rest.length}枚を本国の上に戻しました` });
     return;
   }
-  if (m.t === 'destroy') { P.fx = { t: 'destroy', src: m.src, sel: null }; savePriv(); render(); openFx(); return; }
+  if (m.t === 'destroy' || m.t === 'kill') { P.fx = { t: m.t, src: m.src, sel: null }; savePriv(); render(); openFx(); return; }
+  // 12/26 黒紫ラジエル：戦場の鈴音（本国の上 n 枚を自軍ハンガーへ）・インテリジェンス・オフィサー（相手のブラウザで、手札を無作為に1枚廃棄）
+  if (m.t === 'hang') {
+    const cards = P.deck.splice(0, Math.max(1, Math.min(10, m.n | 0 || 2)));
+    if (!cards.length) { savePriv(); act({ t: 'note', msg: `『${m.src}』：本国がないので何も起きませんでした` }); return; }
+    savePriv(); render();
+    act({ t: 'enter', cards, zone: 'hangar', src: 'deck', fx: 1 });
+    act({ t: 'note', msg: `『${m.src}』の効果で本国の上${cards.length}枚を自軍ハンガーに移しました` }); return;
+  }
+  if (m.t === 'intel') {
+    if (!P.hand.length) { act({ t: 'note', msg: `『${m.src}』の効果：手札がないので廃棄はありません` }); return; }
+    const c = takeFromHand(P.hand[Math.floor(Math.random() * P.hand.length)].u), x = BY_ID.get(c.id), by = VS && VS.seats[m.by] ? m.by | 0 : null;
+    render();
+    if (x && UNIT_T.includes(x.t) && by != null && by !== mySeat()) {
+      act({ t: 'note', msg: `『${m.src}』の効果で手札1枚を無作為に廃棄しました：ユニット『${x.n}』なので、相手の配備エリアにリロール状態で出ます` });
+      act({ t: 'enter', cards: [c], zone: 'deploy', seat: by, src: 'hand', fx: 1 });
+    } else {
+      act({ t: 'note', msg: `『${m.src}』の効果で手札1枚を無作為に廃棄しました` });
+      act({ t: 'enter', cards: [c], zone: 'junk', src: 'hand', fx: 1 });
+    }
+    return;
+  }
   // 12/17 茶単ウォルター：月のマウンテンサイクル（捨て山の上を見る。中身は管理役から届く）・出土品・マックスター&ローズ・御大将（ターン終了時の廃棄）
   if (m.t === 'mount') { P.fx = { t: 'mount', src: m.src, cards: (m.cards || []).filter(c => BY_ID.has(c.id)).slice(0, 10), sel: null }; savePriv(); render(); openFx(); return; }
   if (m.t === 'dig' || m.t === 'maxter') { P.fx = { t: m.t, src: m.src, sel: null }; savePriv(); render(); openFx(); return; }
@@ -2467,6 +2536,7 @@ function pileTargets(zones, unitOnly) {
   })));
   return out;
 }
+const bikoT = t => t === 'dig' ? pileTargets(['junk'], true) : t === 'biko' ? pileTargets(['junk'], true).filter(x => x.si === mySeat()) : pileTargets(['hangar', 'junk']);
 // 御大将：自分の手札と自軍ハンガーのカード
 function odaiTargets() {
   const me = mySeat();
@@ -2480,6 +2550,15 @@ function destroyTargets() {
     const k = !x.coin && !x.f && x.id && BY_ID.get(x.id);
     if (k && !['G', 'U', 'A'].includes(k.t) && !x.vb && !(x.id === HQ_ID && si === mySeat())) out.push({ c: x, si, z });   // 司令部の移送は自軍効果の対象にならない
   }))));
+  return out;
+}
+// 知られざる戦いの対象：戦闘エリア（宇宙・地球・リング）にいる敵軍ユニット（トークンも）
+function killTargets() {
+  const out = [], me = mySeat();
+  VS.seats.forEach((st, si) => si !== me && BATTLE.forEach(z => (st.z[z] || []).forEach(c => {
+    const k = !c.coin && !c.f && c.id && BY_ID.get(c.id);
+    if (k && UNIT_T.includes(k.t)) out.push({ c, si, z });
+  })));
   return out;
 }
 const fxDlg = document.createElement('dialog'); fxDlg.id = 'fxDlg'; fxDlg.className = 'pdlg'; document.body.appendChild(fxDlg);
@@ -2498,11 +2577,12 @@ function openFx() {
     body = `<p class="note">捨て山の上から${L.length}枚です（左が上から1枚目）。手札に入れる1枚を押して選び、残りは ◀ ▶ で並べてください。残りは左から順に捨て山の下へ入ります（右端が一番下）。中身はあなたにしか見えません。</p>
       <div class="plist">${L.map((c, i) => card(c, i, `<div class="lk"><button data-mv="${i}" data-d="-1" ${i ? '' : 'disabled'}>◀</button><span class="idx">${F.sel === c.u ? '手札へ' : i + 1}</span><button data-mv="${i}" data-d="1" ${i < L.length - 1 ? '' : 'disabled'}>▶</button></div>`)).join('')}</div>`;
     ok = `<button id="fxOk" class="primary" ${F.sel ? '' : 'disabled'}>選んだ1枚を手札へ・残り${L.length - 1}枚を捨て山の下へ</button>`;
-  } else if (F.t === 'dig' || F.t === 'maxter') {
-    const T = F.t === 'dig' ? pileTargets(['junk'], true) : pileTargets(['hangar', 'junk']), me = mySeat(), has = F.sel && T.some(x => x.c.u === F.sel);
-    body = `<p class="note">${F.t === 'dig' ? 'ジャンクヤードにあるユニットです。自軍ハンガーに移す1枚を押して選んでください。' : 'ハンガーとジャンクヤードのカードです。1枚を押して選び、持ち主の本国の上か捨て山の上に移してください。'}</p>
+  } else if (F.t === 'dig' || F.t === 'maxter' || F.t === 'biko') {
+    const T = bikoT(F.t), me = mySeat(), has = F.sel && T.some(x => x.c.u === F.sel);
+    body = `<p class="note">${F.t === 'dig' ? 'ジャンクヤードにあるユニットです。自軍ハンガーに移す1枚を押して選んでください。' : F.t === 'biko' ? '自軍ジャンクヤードにあるユニットです。手札に移す1枚を押して選んでください。' : 'ハンガーとジャンクヤードのカードです。1枚を押して選び、持ち主の本国の上か捨て山の上に移してください。'}</p>
       <div class="plist">${T.map(({ c, si, z }, i) => card(c, i, `<div class="idx">${si === me ? '自分' : '相手'}の${esc(ZONES[z])}</div>`)).join('') || '<div class="note">（対象になるカードがありません）</div>'}</div>`;
-    ok = F.t === 'dig' ? `<button id="fxOk" class="primary" ${has ? '' : 'disabled'}>選んだユニットを自軍ハンガーへ</button>`
+    ok = F.t === 'biko' ? `<button id="fxOk" class="primary" ${has ? '' : 'disabled'}>選んだユニットを手札へ</button>`
+      : F.t === 'dig' ? `<button id="fxOk" class="primary" ${has ? '' : 'disabled'}>選んだユニットを自軍ハンガーへ</button>`
       : `<button id="fxOk" class="primary" ${has ? '' : 'disabled'}>持ち主の本国の上へ</button><button id="fxOk2" class="primary" ${has ? '' : 'disabled'}>持ち主の捨て山の上へ</button>`;
   } else if (F.t === 'odai') {
     const T = odaiTargets(), sel = F.sels.filter(u => T.some(x => x.c.u === u));
@@ -2520,8 +2600,8 @@ function openFx() {
       <div class="plist">${H.map((c, i) => card(c, i)).join('')}</div>`;
     ok = `<button id="fxOk" class="primary" ${F.sel && H.some(c => c.u === F.sel) ? '' : 'disabled'}>選んだカードを廃棄する</button>`;
   } else {
-    const T = destroyTargets(), me = mySeat();
-    body = `<p class="note">Gとユニット以外の、場のカードです。破壊する1枚を押して選んでください（持ち主のジャンクヤードへ行きます）。</p>
+    const T = F.t === 'kill' ? killTargets() : destroyTargets(), me = mySeat();
+    body = `<p class="note">${F.t === 'kill' ? '戦闘エリアにいる敵軍ユニットです' : 'Gとユニット以外の、場のカードです'}。破壊する1枚を押して選んでください（持ち主のジャンクヤードへ行きます${F.t === 'kill' ? '。セットしているカードも一緒に' : ''}）。</p>
       <div class="plist">${T.map(({ c, si, z }, i) => card(c, i, `<div class="idx">${si === me ? '自分' : '相手'}の${esc(ZONES[z])}</div>`)).join('') || '<div class="note">（対象になるカードがありません）</div>'}</div>`;
     ok = `<button id="fxOk" class="primary" ${F.sel && T.some(x => x.c.u === F.sel) ? '' : 'disabled'}>選んだカードを破壊する</button>`;
   }
@@ -2558,6 +2638,10 @@ function openFx() {
       const t = pileTargets(['junk'], true).find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
       act({ t: 'move', u: t.c.u, seat: mySeat(), zone: 'hangar' });
       done(`『${F.src}』の効果で『${cname(t.c)}』を自軍ハンガーに移しました`);
+    } else if (F.t === 'biko') {
+      const t = bikoT('biko').find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
+      act({ t: 'leave', u: t.c.u, to: 'hand' });
+      done(`『${F.src}』の効果で『${cname(t.c)}』をジャンクヤードから手札に移しました`);
     } else if (F.t === 'maxter') {
       const t = pileTargets(['hangar', 'junk']).find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
       act({ t: 'note', msg: `『${F.src}』の効果で『${cname(t.c)}』を持ち主の本国の上に移しました` });
@@ -2587,7 +2671,7 @@ function openFx() {
       act({ t: 'enter', cards: [c], zone: 'junk', src: 'hand' });
       act({ t: 'note', msg: `『${F.src}』で手札1枚を廃棄しました` });
     } else {
-      const t = destroyTargets().find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
+      const t = (F.t === 'kill' ? killTargets() : destroyTargets()).find(x => x.c.u === F.sel); if (!t) { openFx(); return; }
       act({ t: 'note', msg: `『${F.src}』で『${cname(t.c)}』を破壊しました` });
       act({ t: 'move', u: t.c.u, seat: t.c.o ?? t.si, zone: 'junk' });
       done();
@@ -2800,6 +2884,9 @@ window.GW_AUTO = id => {
   if (id === HQ_ID) return '場に出ると捨て山を全部そのままの順で本国の下へ。場にある間「ダメージ→除外」ボタン';
   if (id === MAXTER_ID) return 'プレイされて場に出ると、ハンガーかジャンクヤードのカード1枚を選んで持ち主の本国か捨て山の上へ';
   if (id === BOAST_ID) return '場にある間、「ガンダム」の名の自軍ユニットがプレイされて場に出ると、指定国力＋資源コストのバルチャーポイントを自動で数える';
+  if (id === ECO_ID) return 'プレイされて場に出ると、カード1枚を自動で引く';
+  if (id === WRM_ID) return '手札からGにセットすると、カード2枚を自動で引く';
+  if (id === BIKO_ID) return '場にある時、ドローフェイズに入ると「ふつうに引く／尾行調査を使う」を選ぶ窓が出る（使うとロールしてジャンクヤードのユニット1枚を手札へ）';
   if (id === NOBEL_ID) return 'セットした「特徴:女性」のキャラクターに +2/+2/+2 を自動で足す';
   if (!BY_ID.get(id)?.gp && gpOf(BY_ID.get(id))) return 'G置き場に置く・Gにセットすると国力を自動で数える';
   const fx = fxOf(id), out = [];
