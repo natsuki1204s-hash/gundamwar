@@ -699,7 +699,7 @@ function apply0(a, who) {
       if (who.seat !== S.active) return '手番の人だけがフェイズを進められます';
       { const prev = S.phase;
       S.phase = Math.max(0, Math.min(PHASES.length - 1, a.p | 0));
-      log(`${PHASES[S.phase]}${a.alt ? `（『${String(a.alt).slice(0, 30)}』でドローの代わりの効果）` : a.drew != null ? `（${a.drew ? a.drew + '枚ドロー' : '先攻1ターン目なので引かない'}）` : ''}`, 'phase');
+      log(`${PHASES[S.phase]}${a.man ? `（${String(a.man).slice(0, 120)}が場にあるので自動では引かない。手で処理）` : a.alt ? `（『${String(a.alt).slice(0, 30)}』でドローの代わりの効果）` : a.drew != null ? `（${a.drew ? a.drew + '枚ドロー' : '先攻1ターン目なので引かない'}）` : ''}`, 'phase');
       if (S.phase === RETURN_PH && prev !== RETURN_PH) returnStep(S); }
       return;
     // ターンエンド（2026-11-16）：手番の人が押すと、まず相手に「エンド前にやることはありますか？」と聞く（S.endAsk）。
@@ -2360,7 +2360,10 @@ function nextPhase() {
   const S = VS, p = S.phase + 1;
   if (p >= PHASES.length) return;
   if (p === 1) {
-    if (!(S.turn === 1 && S.active === S.first) && drawAlts().length) { askDraw(p); return; }
+    const noFirst = !(S.turn === 1 && S.active === S.first);
+    if (noFirst && drawAlts().length) { askDraw(p); return; }
+    const man = noFirst ? drawManual() : [];
+    if (man.length) { act({ t: 'phase', p, drew: 0, man: man.join('') }); toast('ドローを変えるカードが場にあるので、自動では引きません。手で処理してください'); return; }
     const drew = S.turn === 1 && S.active === S.first ? 0 : draw(1);
     render(); act({ t: 'phase', p, drew });
   } else act({ t: 'phase', p });
@@ -2370,13 +2373,23 @@ function nextPhase() {
 const DRAW_ALT = {
   [BIKO_ID]: { b: '『尾行調査』を使う：ロールして(1)を支払い、自軍ジャンクヤードのユニット1枚を手札へ', need: () => pileTargets(['junk'], true).some(x => x.si === mySeat()), no: '自軍ジャンクヤードにユニットがありません' }
 };
+// ドローフェイズの規定の効果を変える21枚（12/26 全カードから探した）。どちらかの場（セット・G置き場も）に表向きであれば、自動では引かない（ナツキ 12/26）
+const DRAW_MANUAL = new Set(['O-4|戦線の拡大', 'O-1|発掘作業', 'O-28|アクシズ先遣艦隊', 'O-33|死の商人', 'O-55|サイド2の惨劇', 'O-38|御しえぬ野心', 'O-69|焦土作戦',
+  'O-59|グリプスの密談', 'O-62|ジャミトフの専横', 'O-101|手荒い歓迎', 'O-109|有効活用', 'O-47|ヒトラーの尻尾', 'O-52|砂上の楼閣', 'O-32|物資搬入', 'O-6|完全平和主義',
+  'O-86|地球への贖罪', 'O-Z15|タシロの賭け', 'O-X24|新連邦樹立', 'O-Z20|帝国本土', 'CH-S70|ミーア・キャンベル', 'CH-C49|エウロペ・ドゥガチ']);
+function drawManual() {
+  const out = new Set();
+  (VS ? VS.seats : []).forEach(st => [...HQ_ZONES, 'G'].forEach(z => (st.z[z] || []).forEach(c => [c, ...(c.s || [])].forEach(x => { if (!x.f && DRAW_MANUAL.has(x.id)) out.add(`『${cname(x)}』`); }))));
+  return [...out];
+}
 function drawAlts() {
   const st = VS && VS.seats[mySeat()]; if (!st) return [];
   return HQ_ZONES.flatMap(z => (st.z[z] || []).filter(c => DRAW_ALT[c.id] && !c.f && !c.r));
 }
 function askDraw(p) {
   const L = drawAlts();
-  resetDlg.innerHTML = `<h3>ドローフェイズ</h3><p class="note">ドローの代わりに使えるカードが場にあります。どうしますか？</p>
+  const man = drawManual();
+  resetDlg.innerHTML = `<h3>ドローフェイズ</h3><p class="note">ドローの代わりに使えるカードが場にあります。どうしますか？${man.length ? `<br>※ドローを変えるカード ${esc(man.join(''))} も場にあります。ふつうに引く時は枚数などを手で直してください` : ''}</p>
     <div style="display:flex;flex-direction:column;gap:6px;margin:8px 0">${L.map((c, i) => { const d = DRAW_ALT[c.id], ok = d.need(); return `<button data-alt="${i}" ${ok ? '' : `disabled title="${esc(d.no)}"`}>${esc(d.b)}${ok ? '' : `（${esc(d.no)}）`}</button>`; }).join('')}</div>
     <div class="row"><button id="dNorm" class="primary">ふつうに1枚引く</button><button id="dNo" class="ghost" style="margin-left:auto">やめる（フェイズを進めない）</button></div>`;
   resetDlg.showModal();
@@ -2886,6 +2899,7 @@ window.GW_AUTO = id => {
   if (id === BOAST_ID) return '場にある間、「ガンダム」の名の自軍ユニットがプレイされて場に出ると、指定国力＋資源コストのバルチャーポイントを自動で数える';
   if (id === ECO_ID) return 'プレイされて場に出ると、カード1枚を自動で引く';
   if (id === WRM_ID) return '手札からGにセットすると、カード2枚を自動で引く';
+  if (DRAW_MANUAL.has(id)) return '場にある間は、ドローフェイズに入っても自動では引かない（効果は手で処理）';
   if (id === BIKO_ID) return '場にある時、ドローフェイズに入ると「ふつうに引く／尾行調査を使う」を選ぶ窓が出る（使うとロールしてジャンクヤードのユニット1枚を手札へ）';
   if (id === NOBEL_ID) return 'セットした「特徴:女性」のキャラクターに +2/+2/+2 を自動で足す';
   if (!BY_ID.get(id)?.gp && gpOf(BY_ID.get(id))) return 'G置き場に置く・Gにセットすると国力を自動で数える';
