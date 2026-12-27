@@ -430,7 +430,7 @@ function apply0(a, who) {
       const tz = S.seats[a.seat ?? who.seat]?.z[a.zone]; if (!tz) return;
       const vbz = a.vb && ['G', 'deploy'].includes(a.zone);   // 前の版は deploy を送ってくるので、どちらでもG置き場へ
       const cards = a.cards.map(c => ({ u: c.u, id: c.id, o: who.seat, r: false, f: !!a.f && !PILES.includes(a.zone), s: [], ...(vbz ? { vb: true } : {}) }));
-      if (vbz) { log(`${nm}が${a.src === 'hand' ? '手札' : '本国'}の『${cname(cards[0])}』をヴァリアブルでG置き場へ（逆向き・特殊G：国力${vbCol(BY_ID.get(cards[0].id))}、Gのプレイとして）`); S.seats[a.seat ?? who.seat].z.G.push(...cards); return; }
+      if (vbz) { log(`${nm}が${a.src === 'hand' ? '手札' : '本国'}の『${cname(cards[0])}』をヴァリアブルでG置き場へ（逆向き・特殊G：国力${vbCol(BY_ID.get(cards[0].id))}、Gのプレイとして）`); S.seats[a.seat ?? who.seat].z.G.push(...cards); if (a.src === 'hand') notePlay(S, who.seat, cards, 'G'); return; }
       let onto = null, ontoZ = null;
       if (a.onto) { const t = findCard(S, a.onto); if (t && !t.c.coin) { onto = t.c; ontoZ = t.zone; putOnto(t, cards); } else tz.push(...cards); }
       else tz.push(...cards);
@@ -442,7 +442,8 @@ function apply0(a, who) {
       if (a.why === 'hq' && a.zone === 'removed') { log(`${nm}の本国が${cards.length}点のダメージ：『司令部の移送』により、本国の上${cards.length}枚を捨て山の代わりに除外へ（${cards.map(c => `『${cname(c)}』`).join('')}）`); return; }
       const from = a.src === 'deck' ? '本国の上から' : '手札から';
       const names = (cards.length > 3 && !['junk', 'removed'].includes(a.zone)) || SECRET.includes(a.zone) ? `${cards.length}枚` : cards.map(c => `『${c.f ? '裏向きのカード' : cname(c)}』`).join('');
-      log(`${nm}が${from}${names}を${onto ? `『${cname(onto)}』にセット` : zoneLabel(a.seat ?? who.seat, a.zone) + 'へ'}`);
+      log(`${nm}が${from}${names}を${onto ? `『${cname(onto)}』にセット` : zoneLabel(a.seat ?? who.seat, a.zone) + 'へ'}${a.fx && a.src === 'hand' && !a.f ? '（効果で。プレイではない）' : ''}`);
+      if (a.src === 'hand' && !a.f && !a.fx && (onto || PLAY_Z.includes(a.zone))) notePlay(S, who.seat, cards);
       // 司令部の移送（O-91）の(自動B)：手札からプレイされて場に出たら、自軍捨て山の全部を（そのままの順番で）自軍本国の下へ
       if (a.src === 'hand' && !a.f && !a.fx && !onto && HQ_ZONES.includes(a.zone) && cards.some(c => c.id === HQ_ID)) {
         const own = S.seats[who.seat], arr = own.z.discard;
@@ -458,15 +459,21 @@ function apply0(a, who) {
       if (a.src === 'hand' && !a.f && !a.fx) playedChar(S, who.seat, cards, onto ? ontoZ : a.zone, nm, true);
       return;
     }
-    case 'cast': {    // 手札のカード（コマンド）をプレイ：資源の分だけ本国の上から捨て山へ、カードは「プレイ中」（席の cmd）へ。盤の真ん中に出る
-      const c0 = a.cards && a.cards[0]; if (!c0) return;
+    case 'cast': {    // 手札（a.cards）かハンガー（a.hu）のカード（コマンド）をプレイ：資源の分だけ本国の上から捨て山へ、カードは「プレイ中」（席の cmd）へ。盤の真ん中に出る
+      let c0 = a.cards && a.cards[0], hs = [];
+      if (a.hu) {   // ハンガーからのプレイ（12/27）。乗っていたカードもそのまま連れていく
+        const f = findCard(S, a.hu);
+        if (!f || f.zone !== 'hangar' || f.parent || f.c.coin || f.seat !== who.seat || BY_ID.get(f.c.id)?.t !== 'C') { if (a.pay && a.pay.length) sendGains(who.seat, a.pay.map(c => ({ u: c.u, id: c.id })), 'top'); return 'ハンガーにそのコマンドが見つかりません（資源は本国の上に戻しました）'; }
+        f.arr.splice(f.i, 1); c0 = f.c; hs = f.c.s || [];
+      }
+      if (!c0) return;
       const pay = (a.pay || []).map(c => ({ u: c.u, id: c.id, o: who.seat, r: false, f: false, s: [] }));
       seatObj.z.discard.push(...pay);
       S.castN = (S.castN || 0) + 1;
-      const card = { u: c0.u, id: c0.id, o: who.seat, r: false, f: false, s: [], at: S.castN, pay: pay.length };
+      const card = { u: c0.u, id: c0.id, o: a.hu ? c0.o : who.seat, r: false, f: false, s: hs, at: S.castN, pay: pay.length };
       seatObj.z.cmd.push(card);
       if (t1Limited(card.id)) { const k = t1Key(S), T = seatObj.t1 && seatObj.t1.k === k ? seatObj.t1 : (seatObj.t1 = { k, n: [] }); T.n.push(BY_ID.get(card.id).n); }
-      log(`${nm}が手札から『${cname(card)}』をプレイ${pay.length ? `（資源${pay.length}：本国の上から${pay.length}枚を捨て山へ）` : ''}${a.short ? '　※国力が足りていないかもしれません' : ''}`);
+      log(`${nm}が${a.hu ? 'ハンガー' : '手札'}から『${cname(card)}』をプレイ${pay.length ? `（資源${pay.length}：本国の上から${pay.length}枚を捨て山へ）` : ''}${a.short ? '　※国力が足りていないかもしれません' : ''}`);
       return;
     }
     case 'resolve': { // プレイ中のカードの効果を解決し終えた（how:'cut'＝打ち消された、'manual'＝自動にしない）→ 持ち主のジャンクヤードへ
@@ -532,7 +539,9 @@ function apply0(a, who) {
       if (a.onto) {
         const t = findCard(S, a.onto); if (!t) { tz.push(card); return; }
         card.v = false; card.vb = false; putOnto(t, moved);
-        log(`${nm}が『${cname(card)}』${subs.length ? `（乗っていた${subs.length}枚ごと）` : ''}を『${cname(t.c)}』${t.parent ? `（『${cname(t.parent)}』のセット）` : ''}にセット`);
+        log(`${nm}が『${cname(card)}』${subs.length ? `（乗っていた${subs.length}枚ごと）` : ''}を『${cname(t.c)}』${t.parent ? `（『${cname(t.parent)}』のセット）` : ''}にセット${a.fx && f.zone === 'hangar' ? '（効果で。プレイではない）' : ''}`);
+        if (f.zone === 'hangar' && f.seat === who.seat && !card.f && !a.fx) notePlay(S, who.seat, [card]);   // ハンガーからのプレイ（セット）
+        if (f.zone === 'hangar' && f.seat === who.seat && !card.f && !a.fx) playedChar(S, who.seat, [card], t.zone, nm, false);
         return;
       }
       subs.forEach(x => { if (x.on === card.u) delete x.on; });
@@ -541,9 +550,11 @@ function apply0(a, who) {
         log(`${nm}が『${cname(card)}』${subs.length ? `（セット${subs.length}枚ごと）` : ''}を${card.tk ? '取り除きました（トークンは場を離れると消えます）' : zoneLabel(a.seat, a.zone) + 'へ'}`);
       } else {
         card.s = subs; if (card.vb && !['deploy', 'G'].includes(a.zone)) card.vb = false; tz.push(card);
-        log(`${nm}が『${cname(card)}』を${zoneLabel(a.seat, a.zone)}へ`);
-        if (f.zone === 'hangar' && f.seat === who.seat && a.seat === who.seat && HQ_ZONES.includes(a.zone) && !card.f) playedIn(S, who.seat, [card], nm);   // ハンガーからのプレイ
-        if (f.zone === 'hangar' && f.seat === who.seat && !card.f) { const tc = a.onto && findCard(S, a.onto); playedChar(S, who.seat, [card], tc ? tc.zone : a.zone, nm, false); }
+        const hp = f.zone === 'hangar' && f.seat === who.seat && a.seat === who.seat && !card.f && !a.fx;   // ハンガーからのプレイ（効果で出した時は数えない）
+        log(`${nm}が『${cname(card)}』を${zoneLabel(a.seat, a.zone)}へ${a.fx && f.zone === 'hangar' && PLAY_Z.includes(a.zone) ? '（効果で。プレイではない）' : ''}`);
+        if (hp && PLAY_Z.includes(a.zone)) notePlay(S, who.seat, [card]);
+        if (hp && HQ_ZONES.includes(a.zone)) playedIn(S, who.seat, [card], nm);
+        if (hp && PLAY_Z.includes(a.zone)) playedChar(S, who.seat, [card], a.zone, nm, false);
       }
       return;
     }
@@ -644,6 +655,7 @@ function apply0(a, who) {
       Object.assign(f.c, { vb: true, r: false, v: false });
       S.seats[f.c.o].z.G.push(f.c);
       log(`${nm}が${ZONES[f.zone]}の『${x.n}』をヴァリアブルでG置き場へ（逆向き・特殊G：国力${vbCol(x)}、Gのプレイとして）`);
+      if (f.zone === 'hangar') notePlay(S, who.seat, [f.c], 'G');
       return;
     }
     case 'flip': { const f = findCard(S, a.u); if (!f) return; f.c.f = !f.c.f; log(`${nm}が『${cname(f.c)}』を${f.c.f ? '裏' : '表'}向きに`); return; }
@@ -1066,7 +1078,7 @@ const takeFromLook = u => takeFrom(B.priv.look || (B.priv.look = []), u);
 function playFrom(take, src, u, zone, opt = {}) {
   if (!online()) { toast('つながっていません'); return; }
   const c = take(u); if (!c) return;
-  savePriv(); act({ t: 'enter', cards: [c], zone, seat: opt.seat ?? mySeat(), f: opt.f, onto: opt.onto, src, vb: opt.vb });
+  savePriv(); act({ t: 'enter', cards: [c], zone, seat: opt.seat ?? mySeat(), f: opt.f, onto: opt.onto, src, vb: opt.vb, fx: opt.fx });
 }
 const playFromHand = (u, zone, opt) => playFrom(takeFromHand, 'hand', u, zone, opt);
 const playFromDeck = (u, zone, opt) => playFrom(takeFromDeck, 'deck', u, zone, opt);
@@ -1086,6 +1098,61 @@ const t1Limited = id => { const x = id && BY_ID.get(id); return !!x && (x.x || [
 const t1Key = S => `${S.game}:${S.turn || 0}`;
 function t1Undo(S, seat, id) { if (!t1Limited(id)) return; const T = S.seats[seat].t1, i = T && T.k === t1Key(S) ? T.n.indexOf(BY_ID.get(id).n) : -1; if (i >= 0) T.n.splice(i, 1); }
 const t1Used = id => { const T = VS && VS.seats[mySeat()].t1; return t1Limited(id) && !!T && T.k === t1Key(VS) && T.n.includes(BY_ID.get(id).n); };
+// カードのプレイ（Wiki「プレイ」、ナツキ提示 12/27）：ユニット・ACE・キャラクター・オペレーション・Gは、手札かハンガーから、自軍配備フェイズだけ、
+// プレイヤーごとに1ターンに各種類1枚まで。管理役が席の pl に「このターンにプレイした種類」を覚える（ヴァリアブルはGのプレイ）。
+// 効果で場に出した物（opt.fx／a.fx）はプレイではないので数えず、「プレイされて場に出た時」の自動処理も動かさない。
+// 卓は止めずに確かめるだけ（guardPlay：それでもプレイする／効果で出す／やめる）
+const PLAY_KIND = { U: 'ユニット', A: 'ACE', CH: 'キャラクター', O: 'オペレーション', G: 'G' };
+const PLAY_Z = ['deploy', 'space', 'earth', 'ring', 'G'];   // ここへ手札・ハンガーから出したらカードのプレイ（セットも）
+function notePlay(S, seat, cards, kind) {
+  const st = S.seats[seat], k = t1Key(S);
+  for (const c of cards) {
+    const x = c && BY_ID.get(c.id); if (!x) continue;
+    const ty = kind || x.t; if (!PLAY_KIND[ty]) continue;
+    const P = st.pl && st.pl.k === k ? st.pl : (st.pl = { k, n: [] }); P.n.push(ty);
+    if (t1Limited(c.id) && !kind) { const T = st.t1 && st.t1.k === k ? st.t1 : (st.t1 = { k, n: [] }); T.n.push(x.n); }
+  }
+}
+const plUsed = ty => { const P = VS && VS.seats[mySeat()].pl; return !!P && P.k === t1Key(VS) && P.n.includes(ty); };
+function playWarn(x, kind) {
+  const ty = kind || (x && x.t); if (!x || !PLAY_KIND[ty] || !VS) return [];
+  const w = [];
+  if (VS.active !== mySeat() || VS.phase !== 2) w.push('自軍配備フェイズではありません');
+  if (plUsed(ty)) w.push(`このターンはもう${PLAY_KIND[ty]}をプレイしています`);
+  if (!kind && t1Used(x.id)) w.push('【ターン1枚制限】：このターンはプレイ済み');
+  return w;
+}
+let lastPt = { x: innerWidth / 2, y: innerHeight / 2 };
+['mousedown', 'contextmenu', 'drop', 'dblclick'].forEach(ev => document.addEventListener(ev, e => { lastPt = { x: e.clientX, y: e.clientY }; }, true));
+// go＝ふつうにプレイ、goFx＝効果で出す（プレイに数えない。無い時は出さない）
+function guardPlay(x, kind, go, goFx) {
+  const w = playWarn(x, kind); if (!w.length) return go();
+  setTimeout(() => menu(lastPt.x, lastPt.y, `『${x.n}』：${w.join('／')}`, [['それでもプレイする', go], ...goFx ? [['効果で出す（プレイに数えない）', goFx]] : [], '-', ['やめる', () => {}]]), 0);
+}
+const handPlay = (u, zone, opt = {}) => {   // 手札から場へ：プレイになる所なら確かめてから
+  const c = B.priv && B.priv.hand.find(c => c.u === u), x = c && BY_ID.get(c.id);
+  const isPlay = !opt.f && !opt.fx && (opt.onto || (PLAY_Z.includes(zone) && (opt.seat ?? mySeat()) === mySeat()));
+  if (!isPlay) return playFromHand(u, zone, opt);
+  guardPlay(x, null, () => playFromHand(u, zone, opt), () => playFromHand(u, zone, { ...opt, fx: true }));
+};
+const hangarPlay = (u, a) => {   // ハンガーから場へ（move）
+  const f = findCard(VS, u), x = f && BY_ID.get(f.c.id);
+  if (!f || f.zone !== 'hangar' || f.seat !== mySeat() || f.c.f || !(a.onto || (PLAY_Z.includes(a.zone) && a.seat === mySeat()))) return act({ t: 'move', u, ...a });
+  guardPlay(x, null, () => act({ t: 'move', u, ...a }), () => act({ t: 'move', u, ...a, fx: true }));
+};
+function fxMenu(go) {   // 「効果で場に出す（プレイではない）…」の行き先
+  setTimeout(() => menu(lastPt.x, lastPt.y, '効果で場に出す（プレイに数えない・場に出た時の自動処理も動かない）', PLAY_Z.map(z => [`${ZONES[z]}へ`, () => go(z)])), 0);
+}
+function castFromHangar(u) {
+  if (!online()) { toast('つながっていません'); return; }
+  const f = findCard(VS, u), c = f && f.c; if (!c || f.zone !== 'hangar' || f.seat !== mySeat()) return;
+  if (t1Used(c.id)) { toast(`『${cname(c)}』は【ターン1枚制限】です。このターンはもうプレイしています`); return; }
+  const x = BY_ID.get(c.id), res = kNum(x, 2), pw = myPow();
+  if (B.priv.deck.length < res) { toast(`本国が${res}枚ないので資源を払えません`); return; }
+  const pay = B.priv.deck.splice(0, res);
+  savePriv(); render();
+  act({ t: 'cast', hu: u, pay, short: !!(pw && canPay(x, pw, B.priv.deck.length + res) === false) });
+}
 function castFromHand(u) {
   if (!online()) { toast('つながっていません'); return; }
   const c = B.priv.hand.find(c => c.u === u); if (!c) return;
@@ -1987,12 +2054,14 @@ function pubMenu(u, x, y) {
   const cn = Object.entries(c.cn || {});
   const vx = !c.f && variN(BY_ID.get(c.id));
   const items = [
+    ...f.zone === 'hangar' && !f.parent && mine && !c.f && BY_ID.get(c.id)?.t === 'C' ? [[castLabel(BY_ID.get(c.id)), () => castFromHangar(u)], '-'] : [],
     [c.r ? 'リロール（縦に）' : 'ロール（横に）', () => act({ t: 'roll', u })],
     ...vx && !f.parent && c.vb ? [['ヴァリアブルをやめる（普通の向き・G扱いをやめる。直す時用）', () => act({ t: 'vari', u })]] : [],
-    ...vx && !f.parent && !c.vb && f.zone === 'hangar' && mine ? [[vbLabel(BY_ID.get(c.id), 'hangar'), () => vbTry(BY_ID.get(c.id), 'hangar', () => act({ t: 'vari', u }))]] : [],
+    ...vx && !f.parent && !c.vb && f.zone === 'hangar' && mine ? [[vbLabel(BY_ID.get(c.id), 'hangar'), () => vbTry(BY_ID.get(c.id), 'hangar', () => guardPlay(BY_ID.get(c.id), 'G', () => act({ t: 'vari', u })))]] : [],
+    ...f.zone === 'hangar' && !f.parent && mine && !c.f && BY_ID.get(c.id)?.t !== 'C' ? [['効果で場に出す（プレイではない）…', () => fxMenu(z => act({ t: 'move', u, seat: owner, zone: z, fx: true }))]] : [],
     ...((BY_ID.get(c.id) || {}).alt && !c.f ? [[c.v ? '元の形態に戻す' : `変形（${BY_ID.get(c.id).alt.name || '変形形態'}）`, () => act({ t: 'transform', u })]] : []),
     [c.f ? '表にする' : '裏にする', () => act({ t: 'flip', u })], '-',
-    ...MOVE_TO.filter(z => !(z === f.zone && f.seat === owner && !f.parent)).map(z => [`${ZONES[z]}へ`, () => act({ t: 'move', u, seat: owner, zone: z })]),
+    ...MOVE_TO.filter(z => !(z === f.zone && f.seat === owner && !f.parent)).map(z => [`${ZONES[z]}へ`, () => hangarPlay(u, { seat: owner, zone: z })]),
     '-',
     ['持ち主の手札へ', () => act({ t: 'leave', u, to: 'hand' })],
     ['持ち主の本国の上へ', () => act({ t: 'leave', u, to: 'top' })],
@@ -2048,8 +2117,9 @@ function handMenu(u, x, y, title, first) {
   menu(x, y, title || cname(c), [
     ...first ? [...first, '-'] : [],
     ...isCmd ? [[castLabel(x0), () => castFromHand(u)], '-'] : [],
-    ...variN(x0) ? [[vbLabel(x0, 'hand'), () => vbTry(x0, 'hand', () => playFromHand(u, 'G', { vb: true }))], '-'] : [],
-    ...['deploy', 'G', 'space', 'earth', 'hangar'].map(z => [`${ZONES[z]}へ出す`, () => playFromHand(u, z)]),
+    ...variN(x0) ? [[vbLabel(x0, 'hand'), () => vbTry(x0, 'hand', () => guardPlay(x0, 'G', () => playFromHand(u, 'G', { vb: true })))], '-'] : [],
+    ...['deploy', 'G', 'space', 'earth', 'hangar'].map(z => [`${ZONES[z]}へ出す`, () => handPlay(u, z)]),
+    ...isCmd ? [] : [['効果で場に出す（プレイではない）…', () => fxMenu(z => playFromHand(u, z, { fx: true }))]],
     ...x0 && x0.t === 'U' ? [['換装：場の自軍ユニットと入れ替える…', () => startSwap(u)]] : [],
     ['裏向きで配備エリアへ', () => playFromHand(u, 'deploy', { f: true })],
     ...(B.priv.show || []).includes(u)
@@ -2859,10 +2929,10 @@ root.addEventListener('drop', e => {
   if (!t) return;
   const me = mySeat();
   if (d.src === 'hand') {
-    if (t.onto) return playFromHand(d.u, 'deploy', { onto: t.onto });
+    if (t.onto) return handPlay(d.u, 'deploy', { onto: t.onto });
     if (t.zone === 'hand') return;
     if (t.zone === 'deck') { if (t.seat !== me) return; B.priv.deck.unshift(takeFromHand(d.u)); savePriv(); render(); act({ t: 'note', msg: '手札を1枚本国の上に戻しました' }); return; }
-    return playFromHand(d.u, t.zone, { seat: t.seat });
+    return handPlay(d.u, t.zone, { seat: t.seat });
   }
   if (d.src === 'decktop') {
     const top = B.priv.deck[0]; if (!top) return;
@@ -2871,10 +2941,10 @@ root.addEventListener('drop', e => {
     return playFromDeck(top.u, t.zone || 'deploy', { seat: t.seat, onto: t.onto });
   }
   if (d.src === 'pub') {
-    if (t.onto) return act({ t: 'move', u: d.u, onto: t.onto });
+    if (t.onto) return hangarPlay(d.u, { onto: t.onto });
     if (t.zone === 'hand') return act({ t: 'leave', u: d.u, to: 'hand' });
     if (t.zone === 'deck') return act({ t: 'leave', u: d.u, to: 'top' });
-    return act({ t: 'move', u: d.u, seat: t.seat, zone: t.zone });
+    return hangarPlay(d.u, { seat: t.seat, zone: t.zone });
   }
 });
 
