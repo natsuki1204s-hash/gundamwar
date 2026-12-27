@@ -1073,11 +1073,13 @@ const playFromDeck = (u, zone, opt) => playFrom(takeFromDeck, 'deck', u, zone, o
 const playFromLook = (u, zone, opt) => playFrom(takeFromLook, 'deck', u, zone, opt);
 // コマンドのプレイ（2026-11-16 叩き台）：①国力の条件を見る ②資源の分だけ本国の上から捨て山へ・カードを盤の真ん中へ
 // ③効果は人が解決して「解決した」を押す ④持ち主のジャンクヤードへ（apply の cast / resolve）
+// カードの国力の数字（X・Y・空は 0）
+const kNum = (x, i) => { const v = x && x.k && x.k[i]; return typeof v === 'number' ? v : 0; };
 const myPow = () => VS && B.priv && VS.seats[mySeat()].su ? gPower(mySeat()) : null;
 function castLabel(x) {
   if (t1Used(x.id)) return 'プレイできません（【ターン1枚制限】：このターンはプレイ済み）';
-  const pw = myPow(), ok = pw ? canPay(x, pw, B.priv.deck.length) : null, res = (x.k && x.k[2]) || 0;
-  return `プレイする（${res ? `資源${res}：本国の上から${res}枚を捨て山へ` : '資源なし'}）${ok === false ? '　※国力が足りないかも' : ''}`;
+  const pw = myPow(), ok = pw ? canPay(x, pw, B.priv.deck.length) : null, res = kNum(x, 2), rv = x.k && x.k[2];
+  return `プレイする（${typeof rv === 'string' ? `資源${rv}：枚数を決めて本国のメニューの「資源」で払う` : res ? `資源${res}：本国の上から${res}枚を捨て山へ` : '資源なし'}）${ok === false ? '　※国力が足りないかも' : ''}`;
 }
 // 【ターン1枚制限】（97枚）：同じプレイヤーは同じ名前のカードを1ターンに1枚だけプレイできる。管理役が席の t1 に「どのターンに何をプレイしたか」を覚える
 const t1Limited = id => { const x = id && BY_ID.get(id); return !!x && (x.x || []).some(t => t.includes('ターン1枚制限')); };
@@ -1088,7 +1090,7 @@ function castFromHand(u) {
   if (!online()) { toast('つながっていません'); return; }
   const c = B.priv.hand.find(c => c.u === u); if (!c) return;
   if (t1Used(c.id)) { toast(`『${cname(c)}』は【ターン1枚制限】です。このターンはもうプレイしています`); return; }
-  const x = BY_ID.get(c.id), res = (x && x.k && x.k[2]) || 0, pw = myPow();
+  const x = BY_ID.get(c.id), res = kNum(x, 2), pw = myPow();
   if (B.priv.deck.length < res) { toast(`本国が${res}枚ないので資源を払えません`); return; }
   takeFromHand(u);
   const pay = B.priv.deck.splice(0, res);
@@ -1493,10 +1495,11 @@ function gPower(seat) {
   return { pow, cnt, roll, unk, fx };
 }
 // 手札のカードが今の国力で出せるか（合計国力・指定国力を満たし、資源の分だけ本国がある）。G やコストのない物は null
+// 国力の X・Y（「2-5-X」など）は数が決まっていないので 0 として見る（足りるかは人が判断）
 function canPay(x, pw, deckN) {
   if (!x || x.t === 'G' || !x.k || x.k[0] == null) return null;
   const pow = pw.pow, total = Object.values(pow).reduce((a, b) => a + b, 0);
-  const [need, sum, res] = x.k, col = x.c === '無' ? null : x.c;
+  const [need, sum, res] = [0, 1, 2].map(i => kNum(x, i)), col = x.c === '無' ? null : x.c;
   if (total < (sum || 0) || deckN < (res || 0)) return false;
   if (col ? (pow[col] || 0) < need : total < need) return false;
   if (x.d) {

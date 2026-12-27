@@ -62,6 +62,25 @@ try:
             old_ids.setdefault((no, oc['n']), []).append(oc['id'])
 except FileNotFoundError:
     pass
+def fix_x_cost(c):
+    # 「2-5-X R」「1-X-1 U」「2-X-Y C」のように国力に X・Y がある物は、gw_parse が数字までしか読まず
+    # 残りがレア度に入っている。レア度の頭から読み直して空いている所を埋める（k に 'X' などの文字が入る）
+    k = c['k']
+    m = re.match(r'^([0-9XY]+(?:-[0-9XY]+)*)(?:\s+(.*))?$', c['r'] or '')
+    if not m or not re.search(r'[XY]', m[1]):
+        return
+    toks = ['X' if t == 'XX' else int(t) if t.isdigit() else t for t in m[1].split('-')]
+    holes = [i for i, v in enumerate(k) if v is None]
+    if holes == [2] and len(toks) == 2 and not c.get('d'):  # 「紫 1-1-X-0」＝紫1＋任意1（ダブルオー紫「2-2-4-1」と同じ形）
+        c['k'], c['d'], c['r'] = [k[0]] + toks, ['任意', k[1]], m[2] or ''
+        return
+    if len(toks) != len(holes) or holes != list(range(3 - len(holes), 3)):
+        return
+    for i, v in zip(holes, toks):
+        k[i] = v
+    c['r'] = m[2] or ''
+
+
 out, seen = [], set()
 for k in order:
     g = groups[k]; p = g['p']
@@ -73,6 +92,7 @@ for k in order:
     c = {'id': cid, 'n': p['name'], 't': TY.get(p['type'], p['type']), 'c': p['color'],
          'k': [None if x in (None, '*') else int(x) if str(x).isdigit() else x for x in p['cost']],
          'r': p['rarity'], 'x': p['text'], 'no': g['nos'], 's': g['sets']}
+    fix_x_cost(c)
     for src_k, dst_k in (('dual', 'd'), ('model', 'm'), ('stats', 'st'), ('tags', 'tg'), ('traits', 'tr'), ('alt', 'alt')):
         if p.get(src_k): c[dst_k] = p[src_k]
     if c['t'] == 'G' and gen_power(p['text']): c['gp'] = gen_power(p['text'])

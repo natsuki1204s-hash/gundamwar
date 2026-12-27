@@ -300,7 +300,7 @@ dialog.tooldlg{max-width:760px}
 <input type="file" id="slvFile" accept="image/*" hidden>
 <input type="file" id="imgFile" accept="image/*" hidden>
 
-<script src="cards.js?v=20261216v"></script>
+<script src="cards.js?v=20261227x"></script>
 <script src="shared.js?v=20261113b"></script>
 <script>
 'use strict';
@@ -322,7 +322,7 @@ const TYPE_ORDER = Object.fromEntries(TYPES.map((t,i)=>[t[0],i]));
 const kata = s => s.replace(/[ぁ-ゖ]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60));
 const norm = s => kata((s||'').normalize('NFKC').toLowerCase());
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-const total = c => c.k && c.k[1] != null ? +c.k[1] : -1;
+const total = c => c.k && typeof c.k[1] === 'number' ? c.k[1] : -1;  // 合計国力X・Y の物は -1（数が決まらない）
 // デュアルカード（2色の指定国力）は c.d = ['赤', 1]。「黒2赤1-4-0」と出す。ダブルオーの「紫 2-2-4-1」は c.d = ['任意', 2] で「紫2任意2-4-1」（2つ目は何色でもいい）
 const costStr = c => c.k && c.k[0] != null ? (c.d ? `${c.c}${c.k[0]}${c.d[0]}${c.d[1]}-${c.k[1]}-${c.k[2]}` : c.k.join('-')) : '';
 const vxHtml = c => (c.vx || []).map(t => `<p>${fmtText(t)}</p>`).join('');
@@ -1058,6 +1058,6 @@ if (!CARDS.length) document.body.innerHTML = '<p style="padding:20px">cards.js �
 else { renderAll(); if (window._bdScroll) $('results').scrollTop = window._bdScroll; Images.init().then(() => renderAll(true)); }
 </script>
 <script src="lib/peerjs.min.js"></script>
-<script src="battle.js?v=20261226b"></script>
+<script src="battle.js?v=20261227x"></script>
 </body>
 </html>
